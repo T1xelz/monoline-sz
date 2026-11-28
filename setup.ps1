@@ -215,7 +215,8 @@ Add-Step 'class-repairing: Rust decoder' { $false } {
 Add-Step 'remapper: Gradle build' { $false } {
     Push-Location (Join-Path $root 'remapper')
     try {
-        Invoke-Logged 'remapper' '.\gradlew.bat' @('--console=plain', 'installDist')
+        # No Gradle or Kotlin daemon: a daemon left running keeps the caller's output open.
+        Invoke-Logged 'remapper' '.\gradlew.bat' @('--console=plain', '--no-daemon', '-Pkotlin.compiler.execution.strategy=in-process', 'installDist')
     } finally {
         Pop-Location
     }
