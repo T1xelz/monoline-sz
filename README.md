@@ -19,7 +19,8 @@
 | Rust (`cargo`) | необязательно: быстрый декодер `class-repairing` |
 | Visual Studio x64, CMake 3.24+ | `jvm-native`, проверка `mappings.hpp` |
 
-Maven, narumi, JDK 23 для `remapper` и Python-пакеты ставит `setup.ps1`.
+Чего нет, `setup.ps1` предлагает поставить через `winget`; Maven, narumi, JDK 23
+для `remapper` и Python-пакеты он ставит сам.
 
 ## Установка
 
@@ -27,11 +28,14 @@ Maven, narumi, JDK 23 для `remapper` и Python-пакеты ставит `set
 .\setup.ps1
 ```
 
-Скрипт создаёт `.venv` в `class-repairing` и `jvm-tools`, скачивает Maven
-(с проверкой SHA-512) и собирает narumi в `class-repairing/third_party`, собирает
-декодер на Rust, `remapper` и `jvm-native` (`-SkipNative` пропускает последний).
-Сделанные шаги при повторном запуске пропускаются. Тот же скрипт проверяет
-[CI](.github/workflows/ci.yml): тесты и сборки, которым игра не нужна.
+Скрипт показывает, каких инструментов не хватает, и предлагает поставить их
+через `winget` (`-Yes` — без вопросов, `-NoInstall` — только проверить). Visual
+Studio C++ он не ставит, а даёт ссылку. Дальше создаёт `.venv` в
+`class-repairing` и `jvm-tools`, скачивает Maven (с проверкой SHA-512) и
+собирает narumi, декодер на Rust, `remapper` и `jvm-native` (`-SkipNative`
+пропускает последний). Сделанные шаги при повторном запуске пропускаются,
+логи — в `out/setup-logs`. Тот же скрипт запускает [CI](.github/workflows/ci.yml):
+тесты и сборки, которым игра не нужна.
 
 ## Порядок работы
 
