@@ -16,6 +16,7 @@ pub struct Job {
     exit: Mutex<Option<i32>>,
     started: Instant,
     finished: Mutex<Option<Duration>>,
+    readers: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl Job {
@@ -29,10 +30,11 @@ impl Job {
             .stderr(Stdio::piped())
             .creation_flags(NO_WINDOW)
             .spawn();
+        let mut readers = Vec::new();
         let child = match spawned {
             Ok(mut child) => {
-                collect(child.stdout.take(), &lines);
-                collect(child.stderr.take(), &lines);
+                readers.extend(collect(child.stdout.take(), &lines));
+                readers.extend(collect(child.stderr.take(), &lines));
                 child
             }
             Err(error) => {
@@ -47,6 +49,7 @@ impl Job {
             exit: Mutex::new(None),
             started: Instant::now(),
             finished: Mutex::new(None),
+            readers,
         }
     }
 
@@ -62,7 +65,8 @@ impl Job {
                 *self.finished.lock().unwrap() = Some(self.started.elapsed());
             }
         }
-        *exit
+        // A finished process can still have unread pipe data, including a dialog result.
+        exit.filter(|_| self.readers.iter().all(std::thread::JoinHandle::is_finished))
     }
 
     pub fn running(&self) -> bool {
@@ -81,10 +85,10 @@ impl Job {
 }
 
 /// Reads a pipe on its own thread; `\r` (progress counters) also ends a line.
-fn collect(pipe: Option<impl Read + Send + 'static>, lines: &Arc<Mutex<Vec<String>>>) {
-    let Some(mut pipe) = pipe else { return };
+fn collect(pipe: Option<impl Read + Send + 'static>, lines: &Arc<Mutex<Vec<String>>>) -> Option<std::thread::JoinHandle<()>> {
+    let mut pipe = pipe?;
     let lines = Arc::clone(lines);
-    std::thread::spawn(move || {
+    Some(std::thread::spawn(move || {
         let mut buffer = [0u8; 4096];
         let mut pending = Vec::new();
         loop {
@@ -101,7 +105,24 @@ fn collect(pipe: Option<impl Read + Send + 'static>, lines: &Arc<Mutex<Vec<Strin
             }
         }
         push(&lines, &mut pending);
-    });
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completed_job_has_collected_its_last_output_line() {
+        let job = Job::start(Path::new("."), "cmd", &["/C", "echo dialog-result"]);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while job.running() {
+            assert!(Instant::now() < deadline, "job did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(job.exit_code(), Some(0));
+        assert_eq!(*job.lines(), vec!["dialog-result"]);
+    }
 }
 
 fn push(lines: &Mutex<Vec<String>>, pending: &mut Vec<u8>) {

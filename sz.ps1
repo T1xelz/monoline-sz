@@ -201,6 +201,10 @@ function Invoke-Tests {
         Write-Host '== jvm-native' -ForegroundColor Cyan
         Invoke-Native 'ctest' @('--test-dir', (Join-Path $native 'build'), '-C', 'Release', '--output-on-failure')
     }
+    if (Get-Command cargo -ErrorAction SilentlyContinue) {
+        Write-Host '== gui' -ForegroundColor Cyan
+        Invoke-Native 'cargo' @('test', '--locked', '--manifest-path', (Join-Path $root 'gui\Cargo.toml'))
+    }
     Write-Host 'all tests passed' -ForegroundColor Green
 }
 

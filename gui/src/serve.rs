@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 
@@ -54,6 +54,48 @@ enum Pending {
     Dump,
 }
 
+#[derive(Default)]
+struct DumpState {
+    status: Option<String>,
+    progress: Option<(u64, u64)>,
+    output: Option<PathBuf>,
+    errors: Vec<(String, String)>,
+}
+
+impl DumpState {
+    fn start(&mut self) {
+        *self = Self {
+            status: Some("выгрузка…".into()),
+            ..Self::default()
+        };
+    }
+
+    fn finish(&mut self, result: &Value, error: Option<&str>) {
+        self.progress = None;
+        self.output = None;
+        self.errors.clear();
+        if let Some(error) = error {
+            self.status = Some(format!("ошибка выгрузки: {error}"));
+            return;
+        }
+        let written = result.get("written").and_then(Value::as_u64).unwrap_or(0);
+        let output = result.get("output").and_then(Value::as_str).unwrap_or("");
+        if written > 0 && !output.is_empty() {
+            self.output = Some(PathBuf::from(output));
+        }
+        if let Some(failed) = result.get("failed").and_then(Value::as_object) {
+            self.errors = failed.iter().map(|(name, error)| {
+                (name.clone(), error.as_str().map(str::to_string).unwrap_or_else(|| error.to_string()))
+            }).collect();
+        }
+        self.status = Some(format!(
+            "готово, классов: {written}{}{}",
+            self.output.as_ref().map(|path| format!(" -> {}", path.display())).unwrap_or_default(),
+            if self.errors.is_empty() { String::new() } else { format!(", не удалось: {}", self.errors.len()) },
+        ));
+    }
+}
+
 pub struct Serve {
     child: Child,
     stdin: Option<ChildStdin>,
@@ -65,7 +107,7 @@ pub struct Serve {
     classes: Vec<String>,
     wanted: Option<String>,
     details: Option<Result<ClassInfo, String>>,
-    dump: Option<String>,
+    dump: DumpState,
 }
 
 impl Serve {
@@ -120,7 +162,7 @@ impl Serve {
             classes: Vec::new(),
             wanted: None,
             details: None,
-            dump: None,
+            dump: DumpState::default(),
         }
     }
 
@@ -138,7 +180,7 @@ impl Serve {
             classes: Vec::new(),
             wanted: None,
             details: None,
-            dump: None,
+            dump: DumpState::default(),
         }
     }
 
@@ -150,12 +192,29 @@ impl Serve {
         &self.classes
     }
 
+    pub fn classes_loading(&self) -> bool {
+        matches!(self.state, ServeState::Starting)
+            || self.pending.values().any(|kind| matches!(kind, Pending::Classes))
+    }
+
     pub fn details(&self) -> Option<&Result<ClassInfo, String>> {
         self.details.as_ref()
     }
 
     pub fn dump_status(&self) -> Option<&str> {
-        self.dump.as_deref()
+        self.dump.status.as_deref()
+    }
+
+    pub fn dump_progress(&self) -> Option<(u64, u64)> {
+        self.dump.progress
+    }
+
+    pub fn dump_output(&self) -> Option<&Path> {
+        self.dump.output.as_deref()
+    }
+
+    pub fn dump_errors(&self) -> &[(String, String)] {
+        &self.dump.errors
     }
 
     pub fn dumping(&self) -> bool {
@@ -189,7 +248,10 @@ impl Serve {
     }
 
     pub fn dump(&mut self, names: Vec<String>, all: bool, output: &str) {
-        self.dump = Some("выгрузка…".into());
+        if self.dumping() {
+            return;
+        }
+        self.dump.start();
         self.request(json!({"op": "dump", "names": names, "all": all, "output": output}), Pending::Dump);
     }
 
@@ -200,6 +262,9 @@ impl Serve {
                 let tail: Vec<&str> = error.lines().rev().take(3).collect();
                 let reason = if tail.is_empty() { "процесс завершился".to_string() } else { tail.into_iter().rev().collect::<Vec<_>>().join(" | ") };
                 self.state = ServeState::Failed(reason);
+                if self.dumping() {
+                    self.dump.finish(&Value::Null, Some("процесс завершился"));
+                }
                 self.pending.clear();
                 return;
             };
@@ -210,9 +275,13 @@ impl Serve {
             }
             let Some(id) = message.get("id").and_then(Value::as_u64) else { continue };
             if let Some(progress) = message.get("progress").and_then(Value::as_array) {
+                if !matches!(self.pending.get(&id), Some(Pending::Dump)) {
+                    continue;
+                }
                 let done = progress.first().and_then(Value::as_u64).unwrap_or(0);
                 let total = progress.get(1).and_then(Value::as_u64).unwrap_or(0);
-                self.dump = Some(format!("выгрузка: {done} из {total}"));
+                self.dump.progress = Some((done, total));
+                self.dump.status = Some(format!("выгрузка: {done} из {total}"));
                 continue;
             }
             let Some(kind) = self.pending.remove(&id) else { continue };
@@ -240,17 +309,61 @@ impl Serve {
                     }
                 }
                 Pending::Dump => {
-                    self.dump = Some(if ok {
-                        let written = result.get("written").and_then(Value::as_u64).unwrap_or(0);
-                        let failed = result.get("failed").and_then(Value::as_object).map_or(0, |map| map.len());
-                        let output = result.get("output").and_then(Value::as_str).unwrap_or("");
-                        format!("готово, классов: {written} -> {output}{}", if failed > 0 { format!(", не удалось: {failed}") } else { String::new() })
-                    } else {
-                        format!("ошибка выгрузки: {error}")
-                    });
+                    self.dump.finish(&result, (!ok).then_some(error.as_str()));
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_dump_keeps_every_error_and_written_output() {
+        let mut dump = DumpState::default();
+        dump.finish(&json!({
+            "written": 1,
+            "output": "classes.jar",
+            "failed": {"a/B": "missing metadata", "c/D": "unsupported bytecode"},
+        }), None);
+        assert_eq!(dump.output.as_deref(), Some(Path::new("classes.jar")));
+        assert_eq!(dump.errors, vec![
+            ("a/B".into(), "missing metadata".into()),
+            ("c/D".into(), "unsupported bytecode".into()),
+        ]);
+    }
+
+    #[test]
+    fn zero_written_classes_does_not_offer_an_output() {
+        let mut dump = DumpState::default();
+        dump.finish(&json!({"written": 0, "output": "classes.jar", "failed": {"a/B": "failed"}}), None);
+        assert!(dump.output.is_none());
+        assert!(!dump.status.as_deref().unwrap().contains(" -> "));
+        assert_eq!(dump.errors.len(), 1);
+    }
+
+    #[test]
+    fn next_dump_clears_previous_result_and_progress() {
+        let mut dump = DumpState::default();
+        dump.finish(&json!({"written": 1, "output": "classes.jar", "failed": {"a/B": "failed"}}), None);
+        dump.progress = Some((1, 2));
+        dump.start();
+        assert!(dump.output.is_none());
+        assert!(dump.errors.is_empty());
+        assert!(dump.progress.is_none());
+        assert_eq!(dump.status.as_deref(), Some("выгрузка…"));
+    }
+
+    #[test]
+    fn failed_dump_clears_progress_and_reports_error() {
+        let mut dump = DumpState::default();
+        dump.progress = Some((1, 2));
+        dump.finish(&Value::Null, Some("disk full"));
+        assert!(dump.progress.is_none());
+        assert!(dump.output.is_none());
+        assert_eq!(dump.status.as_deref(), Some("ошибка выгрузки: disk full"));
     }
 }
 
