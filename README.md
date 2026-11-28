@@ -14,19 +14,33 @@
 | инструмент | для чего |
 |---|---|
 | установленный клиент STALZONE | вход для всех проектов (путь — `SZDEOB_GAME`, см. `class-repairing/szdeob/config.py`) |
-| Python 3.12+ | `class-repairing`, `jvm-tools`, генераторы `jvm-native` |
-| JDK 17 и Maven 3.9 | `class-repairing` (narumi, проверки) |
-| JDK 23 | `remapper` (toolchain Gradle) |
+| Python 3.12+, Git | `class-repairing`, `jvm-tools`, генераторы `jvm-native` |
+| JDK 17 | `class-repairing` (narumi, проверки), запуск Gradle |
 | Rust (`cargo`) | необязательно: быстрый декодер `class-repairing` |
 | Visual Studio x64, CMake 3.24+ | `jvm-native`, проверка `mappings.hpp` |
+
+Maven, narumi, JDK 23 для `remapper` и Python-пакеты ставит `setup.ps1`.
+
+## Установка
+
+```powershell
+.\setup.ps1
+```
+
+Скрипт создаёт `.venv` в `class-repairing` и `jvm-tools`, скачивает Maven
+(с проверкой SHA-512) и собирает narumi в `class-repairing/third_party`, собирает
+декодер на Rust, `remapper` и `jvm-native` (`-SkipNative` пропускает последний).
+Сделанные шаги при повторном запуске пропускаются. Тот же скрипт проверяет
+[CI](.github/workflows/ci.yml): тесты и сборки, которым игра не нужна.
 
 ## Порядок работы
 
 Проекты используют выходы друг друга, поэтому папки должны лежать рядом, как
 в репозитории.
 
-1. `class-repairing`: `python -m szdeob build` → `class-repairing/out/final.jar`
-   и `out/variants/<n>/final.jar`. Игра не нужна.
+1. `class-repairing`: `.venv\Scripts\python.exe -m szdeob build` →
+   `class-repairing/out/final.jar` и `out/variants/<n>/final.jar`. Клиент
+   должен быть установлен, запускать игру не нужно.
 2. `remapper`: `gradlew installDist`, затем `remapper map --out out\global` →
    `mappings.hpp`, `mappings.json`.
 3. `jvm-native`: `cmake -S . -B build -A x64` подхватывает вывод remapper и

@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
 
+from szdeob import config
 from szdeob.pack import encode_archive
 from szdeob.tables import TablesError, load
 
@@ -28,7 +29,8 @@ class EncodeArchiveTests(unittest.TestCase):
 
     def tables(self):
         try:
-            return load()
+            # The decoder constants target this build; the client need not be installed.
+            return load(jvm_sha=config.SUPPORTED_JVM_SHA256)
         except (TablesError, FileNotFoundError) as error:
             self.skipTest(f"local game tables unavailable: {error}")
 

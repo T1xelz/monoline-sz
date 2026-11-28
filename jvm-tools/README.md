@@ -9,9 +9,11 @@ JVM, поля, объекты. Только чтение: память игры 
 берутся из соседнего [`class-repairing`](../class-repairing/README.md): папки
 должны лежать рядом.
 
+Окружение ставит `..\setup.ps1`; вручную:
+
 ```
-uv venv --python 3.15 .venv
-uv pip install --python .venv\Scripts\python.exe -r requirements.txt
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
 ## CLI
