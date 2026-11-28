@@ -48,3 +48,21 @@
 
 Всё это перечислено в `.gitignore`. Правила для агентов, которые работают в
 репозитории, — [`AGENTS.md`](AGENTS.md).
+
+## Лицензия
+
+Copyright (C) 2026 T1xelz.
+
+Репозиторий распространяется по [GNU GPL версии 2](LICENSE) или (на ваш
+выбор) любой более поздней версии (`GPL-2.0-or-later`): `jvm-native`,
+`jvm-tools` и `class-repairing/tools` используют Unicorn (GPLv2).
+
+Исключение — `class-repairing/szdeob/java/`: трансформеры и runner построены на
+[narumi](https://github.com/Diobf/Deobfuscator) (GPLv3), поэтому эта папка
+распространяется по [GNU GPL версии 3](class-repairing/szdeob/java/LICENSE) или
+любой более поздней (`GPL-3.0-or-later`). Python-конвейер запускает её
+отдельным процессом.
+
+Данные, снятые с клиента игры (`class-repairing/data/jvm_tables.json`,
+`jvm-tools/data/jvm_layout.json`), — измерения чужой программы, а не код
+проекта; эта лицензия на них не распространяется.

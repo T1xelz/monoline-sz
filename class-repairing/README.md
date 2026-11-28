@@ -123,7 +123,7 @@ python -m szdeob build --to structure
 
 | путь | что там |
 |---|---|
-| `szdeob/` | CLI, стадии (`stages/`), декодер формата (`decoder/`), энкодер (`encoder.py`), чтение памяти игры для `tables --snapshot` (`runtime/`), Java-часть (`java/src/`) |
+| `szdeob/` | CLI, стадии (`stages/`), декодер формата (`decoder/`), энкодер (`encoder.py`), чтение памяти игры для `tables --snapshot` (`runtime/`), Java-часть (`java/src/`); Java-часть — под GPL-3.0, см. [корневой README](../README.md#лицензия) |
 | `native/archive_cipher/` | шифр и перевод записей на Rust (DLL с C-интерфейсом через `ctypes`) |
 | `data/jvm_tables.json` | таблицы шифра и парсера, ключ — SHA-256 `jvm.dll` |
 | `runtime/` | ленивый загрузчик E629 JAR, см. [runtime/README.md](runtime/README.md) |
