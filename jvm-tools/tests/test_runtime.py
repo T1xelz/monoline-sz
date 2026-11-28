@@ -65,5 +65,40 @@ class ClassNamesTests(unittest.TestCase):
             sz.class_names(self.runtime(), ["com/*"])
 
 
+class FieldOffsetHighTests(unittest.TestCase):
+    # The live record layout: 9 words, low packed offset at 5, the high half at 2,
+    # word 6 is protector filler.
+    layout = SimpleNamespace(field_stride=9, field_flags=0, field_name=4, field_signature=1,
+                             field_offset=5, field_initval=3)
+
+    def run_high(self, rows, instance_size):
+        from sza.java_runtime import JavaRuntime
+        runtime = SimpleNamespace(layout=self.layout, _field_high=None,
+                                  process=SimpleNamespace(i32=lambda address: instance_size))
+        return JavaRuntime._field_offset_high(runtime, SimpleNamespace(address=0, name="T"), rows), runtime
+
+    @staticmethod
+    def row(offset, filler=0xffff):
+        packed = offset << 2 | 1
+        words = [0x11, 10, packed >> 16, 0, 20, packed & 0xffff, filler, 0, 0]
+        return tuple(words)
+
+    def test_small_class_needs_no_high_word(self):
+        high, _ = self.run_high([self.row(12), self.row(16)], 0x100)
+        self.assertIsNone(high)
+
+    def test_offsets_past_16_kb_use_the_one_consistent_spare_word(self):
+        rows = [self.row(12), self.row(0x3ffc), self.row(0x4000, filler=0), self.row(0x4004, filler=0)]
+        high, runtime = self.run_high(rows, 0x4008)
+        self.assertEqual(high, 2)
+        self.assertEqual(runtime._field_high, 2)
+
+    def test_no_consistent_word_is_an_error(self):
+        rows = [self.row(12), self.row(0x4000)]
+        rows[1] = rows[1][:2] + (0,) + rows[1][3:]  # high half lost
+        with self.assertRaises(ValueError):
+            self.run_high(rows, 0x4008)
+
+
 if __name__ == "__main__":
     unittest.main()

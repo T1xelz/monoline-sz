@@ -12,6 +12,9 @@ from unicorn.x86_const import (
 )
 
 _ARENA = 0x100000000000  # private stack page for the emulated helpers
+# Each mapped game page is its own Unicorn region and mem_map slows down as they
+# accumulate; past this many the machine is rebuilt (the page cache stays).
+_MACHINE_PAGES = 512
 _CLEARED = (UC_X86_REG_RAX, UC_X86_REG_RBX, UC_X86_REG_RDX, UC_X86_REG_RSI, UC_X86_REG_RDI,
             UC_X86_REG_RBP, UC_X86_REG_R8, UC_X86_REG_R9, UC_X86_REG_R10, UC_X86_REG_R11,
             UC_X86_REG_R12, UC_X86_REG_R13, UC_X86_REG_R14, UC_X86_REG_R15)
@@ -92,6 +95,7 @@ class JavaRuntime:
         self._teb = None
         self._uc = None
         self._names = {}
+        self._field_high = None
         self._checkpoints = {}
         self._name_slot = None
 
@@ -108,6 +112,7 @@ class JavaRuntime:
             machine = Uc(UC_ARCH_X86, UC_MODE_64)
             machine.mem_map(_ARENA, 0x10000)
             dirty = set()
+            self._uc_pages = 0
 
             def populate(uc, access, address, size, value, context):
                 try:
@@ -115,6 +120,7 @@ class JavaRuntime:
                         data = process.read(page, 4096)
                         uc.mem_map(page, 4096)
                         uc.mem_write(page, data)
+                        self._uc_pages += 1
                     return True
                 except MemError:
                     return False
@@ -152,7 +158,10 @@ class JavaRuntime:
         finally:
             for page in self._uc_dirty:  # pages the helper wrote are reread from the game next time
                 machine.mem_unmap(page, 4096)
+                self._uc_pages -= 1
             self._uc_dirty.clear()
+            if self._uc_pages > _MACHINE_PAGES:
+                self._uc = None
         if stopped != checkpoint:
             raise ValueError("metadata helper did not reach its measured checkpoint")
         return result
@@ -198,16 +207,55 @@ class JavaRuntime:
             raise ValueError("could not decode the field array with available thread contexts")
         result = []
         stride = 2 * L.field_stride
-        for index in range(count):
-            words = process.unpack(array + 4 + index * stride, f"<{L.field_stride}H")
-            offset = words[L.field_offset] >> 2
-            if words[L.field_offset] & 3 != 1 or offset < 12:
+        rows = [process.unpack(array + 4 + index * stride, f"<{L.field_stride}H") for index in range(count)]
+        high = self._field_offset_high(klass, rows)
+        for words in rows:
+            packed = words[L.field_offset] | (words[high] << 16 if high is not None else 0)
+            offset = packed >> 2
+            if packed & 3 != 1 or offset < 12:
                 raise ValueError("unsupported field offset representation")
             result.append(JavaField(klass, self._pool_symbol(pool, words[L.field_name]),
                                     self._pool_symbol(pool, words[L.field_signature]),
                                     words[L.field_flags], offset, words[L.field_initval]))
         self._fields[klass.address] = tuple(result)
         return self._fields[klass.address]
+
+    def _field_offset_high(self, klass, rows):
+        """Record word holding the high half of field offsets, or None when not needed.
+
+        HotSpot packs an offset as (offset << 2) | 1 into a low and a high u16; the
+        protector moved the high one. Only fields at 16 KB or more use it, so it is
+        found on such a class: the one spare word that makes every offset unique
+        and keeps instance fields inside the object.
+        """
+        L = self.layout
+        instance_size = self.process.i32(klass.address + 8)
+
+        def offsets(high):
+            static, instance = [], []
+            for words in rows:
+                packed = words[L.field_offset] | (words[high] << 16 if high is not None else 0)
+                (static if words[L.field_flags] & 8 else instance).append(packed >> 2)
+            return static, instance
+
+        def consistent(high):
+            static, instance = offsets(high)
+            return (len(set(static)) == len(static) and len(set(instance)) == len(instance)
+                    and all(12 <= offset < instance_size for offset in instance))
+
+        # shortcut: statics alone past 16 KB are caught only when they collide; measure
+        # the high word in jvm_layout once such a class turns up.
+        if instance_size <= 0x4000 and consistent(None):
+            return None
+        if self._field_high is None:
+            taken = {L.field_flags, L.field_name, L.field_signature, L.field_offset, L.field_initval}
+            fits = [word for word in range(L.field_stride) if word not in taken and consistent(word)]
+            if len(fits) != 1:
+                raise ValueError(f"cannot find the high field-offset word of {klass.name}: candidates {fits}")
+            self._field_high = fits[0]
+        if not consistent(self._field_high):
+            raise ValueError(f"field offsets of {klass.name} disagree with the high offset word")
+        return self._field_high
 
     def declared_methods(self, klass, *, include_code=True):
         """Read method metadata and optionally the JVM's protected code bytes."""
