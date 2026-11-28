@@ -1,0 +1,7 @@
+# Text files are stored with LF; Windows scripts are checked out with CRLF for cmd and PowerShell.
+* text=auto
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+gradlew text eol=lf
+*.jar binary
