@@ -1,13 +1,75 @@
 # monoline-sz
 
-Инструменты для клиента STALZONE, по проекту на папку. Только Windows x64.
+Инструменты для клиента STALZONE: достать классы игры в обычный `.jar`, найти в
+них нужные классы игры и читать или вызывать их в работающей игре. Только
+Windows x64.
+
+## Быстрый старт
+
+Всё делается одной командой `sz` из корня репозитория:
+
+```powershell
+.\sz.cmd setup            # один раз: поставит недостающее и всё соберёт
+.\sz.cmd status           # что установлено, собрано и запущено
+```
+
+Достать классы игры:
+
+```powershell
+.\sz.cmd build            # из установленного клиента, игра не нужна
+.\sz.cmd build-runtime    # из запущенной игры
+```
+
+| | `build` (статика) | `build-runtime` (рантайм) |
+|---|---|---|
+| нужно | установленный клиент | запущенная игра |
+| классы | все 61 тысяча, все варианты семейств | только загруженные сейчас (~30 тысяч), вариант семейства — тот, что выбрала игра |
+| при обновлении клиента | могут понадобиться новые таблицы шифра | шифр расшифровывает сама JVM |
+| результат | `class-repairing\out\final.jar` | `class-repairing\out-runtime\final.jar` |
+
+Оба режима подставляют строки `strings.dat`, чистят поток управления и
+проверяют каждый класс в HotSpot.
+
+Найти классы игры (`Minecraft`, `LocalPlayer`, `Entity`…) и собрать C++-обёртки:
+
+```powershell
+.\sz.cmd map              # -> remapper\out\global\mappings.hpp, mappings.json
+.\sz.cmd native           # -> jvm-native\build\Release, обёртки sz_game.hpp
+```
+
+Посмотреть запущенную игру (только чтение):
+
+```powershell
+.\sz.cmd class org.lwjgl.Version          # суперклассы, интерфейсы, поля, методы
+.\sz.cmd static org.lwjgl.Version version  # значение поля
+.\sz.cmd class-dump classes.jar "org/lwjgl/*"
+.\sz.cmd -h                               # все команды
+```
+
+`.\sz.cmd test` запускает все тесты, которым игра не нужна.
+
+Всё то же в окне — состояние, кнопки сборок с живым логом, браузер классов
+запущенной игры с выгрузкой в `.class`:
+
+```powershell
+.\sz.cmd gui
+```
+
+Подробнее — [`gui/`](gui/README.md).
+
+## Что внутри
 
 | папка | что там |
 |---|---|
 | [`class-repairing/`](class-repairing/README.md) | восстановление классов клиента (`classes.jar`, `libs.jar`, JDK `lib/modules`): расшифровка, перевод в обычные class-файлы, строки, очистка потока, проверка в HotSpot; обратное преобразование своих классов в формат E629 |
 | [`remapper/`](remapper/README.md) | поиск классов, методов и полей игры в восстановленных классах по поведению: `mappings.hpp` / `mappings.json` для всех вариантов семейств |
 | [`jvm-native/`](jvm-native/README.md) | `jvm_bridge`: C++-библиотека внутри процесса игры — раскладка JVM, поля, методы, вызов Java через `call_stub`, свои классы; проба-DLL |
-| [`jvm-tools/`](jvm-tools/README.md) | чтение запущенной игры снаружи: процесс, память, классы JVM, поля, объекты (`sz.cmd`) |
+| [`jvm-tools/`](jvm-tools/README.md) | чтение запущенной игры снаружи: процесс, память, классы JVM, поля, объекты; выгрузка классов в `.class` |
+| [`gui/`](gui/README.md) | окно на Rust (`egui` + `wgpu`) для всего перечисленного |
+
+`sz` — тонкая обёртка: `build` вызывает `class-repairing`, `map` — `remapper`,
+`native` — CMake `jvm-native`, остальные команды — `jvm-tools`. Подробности,
+настройки и проверки — в README каждой папки.
 
 ## Что нужно
 
@@ -19,40 +81,13 @@
 | Rust (`cargo`) | необязательно: быстрый декодер `class-repairing` |
 | Visual Studio x64, CMake 3.24+ | `jvm-native`, проверка `mappings.hpp` |
 
-Чего нет, `setup.ps1` предлагает поставить через `winget`; Maven, narumi, JDK 23
-для `remapper` и Python-пакеты он ставит сам.
-
-## Установка
-
-```powershell
-.\setup.ps1
-```
-
-Скрипт показывает, каких инструментов не хватает, и предлагает поставить их
-через `winget` (`-Yes` — без вопросов, `-NoInstall` — только проверить). Visual
-Studio C++ он не ставит, а даёт ссылку. Дальше создаёт `.venv` в
-`class-repairing` и `jvm-tools`, скачивает Maven (с проверкой SHA-512) и
-собирает narumi, декодер на Rust, `remapper` и `jvm-native` (`-SkipNative`
-пропускает последний). Сделанные шаги при повторном запуске пропускаются,
-логи — в `out/setup-logs`. Тот же скрипт запускает [CI](.github/workflows/ci.yml):
-тесты и сборки, которым игра не нужна.
-
-## Порядок работы
-
-Проекты используют выходы друг друга, поэтому папки должны лежать рядом, как
-в репозитории.
-
-1. `class-repairing`: `.venv\Scripts\python.exe -m szdeob build` →
-   `class-repairing/out/final.jar` и `out/variants/<n>/final.jar`. Клиент
-   должен быть установлен, запускать игру не нужно.
-2. `remapper`: `gradlew installDist`, затем `remapper map --out out\global` →
-   `mappings.hpp`, `mappings.json`.
-3. `jvm-native`: `cmake -S . -B build -A x64` подхватывает вывод remapper и
-   генерирует обёртки игры `sz_game.hpp`.
-4. `jvm-tools`: чтение работающей игры (`sz.cmd`), сверка результатов пробы
-   `jvm-native`.
-
-Подробности, настройки и проверки — в README каждой папки.
+`sz setup` (это `setup.ps1`) показывает, чего не хватает, и предлагает
+поставить через `winget` (`-Yes` — без вопросов, `-NoInstall` — только
+проверить); Visual Studio C++ не ставит, а даёт ссылку. Дальше сам ставит
+Python-пакеты, Maven (с проверкой SHA-512), narumi, JDK 23 для `remapper` и
+собирает всё (`-SkipNative` пропускает `jvm-native`). Сделанные шаги при
+повторном запуске пропускаются, логи — в `out/setup-logs`. Тот же скрипт
+запускает [CI](.github/workflows/ci.yml).
 
 ## Что не входит в репозиторий
 

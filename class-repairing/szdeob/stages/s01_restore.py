@@ -34,7 +34,8 @@ def library_jars(ctx):
 
 
 def plan(ctx):
-    return dict(inputs=[config.ARCHIVE, config.TABLES, *libraries().values()],
+    runtime = [config.RUNTIME_JAR] if config.RUNTIME_JAR else []
+    return dict(inputs=[*runtime, config.ARCHIVE, config.TABLES, *libraries().values()],
                 outputs=[ctx.jar(OUTPUT), *library_jars(ctx)])
 
 
@@ -72,14 +73,45 @@ def pool(ctx, archive=None):
 
 
 def run(ctx):
-    report = restore(ctx, config.ARCHIVE, ctx.jar(OUTPUT))
     library_reports = {name: restore_cached(ctx, name, path) for name, path in libraries().items()}
+    if config.RUNTIME_JAR:
+        report = from_runtime(ctx, config.RUNTIME_JAR, ctx.jar(OUTPUT), library_jars(ctx))
+    else:
+        report = restore(ctx, config.ARCHIVE, ctx.jar(OUTPUT))
     libs = ", ".join(f"{name} {r['classes_out']}/{r['classes_in']}" for name, r in library_reports.items())
     report["headline"] += f"; libraries restored: {libs or 'none'}"
     report["libraries"] = {name: {k: v for k, v in r.items() if k != "headline"}
                            for name, r in library_reports.items()}
     report["cipher"] = ctx.tables.decoder().cipher  # rust (native/archive_cipher) or python
     return report
+
+
+def from_runtime(ctx, runtime_jar, output, libraries_jars):
+    """Runtime mode: the game's classes from a live dump, its resources from the archive.
+
+    Classes of the shipped libraries (they load through the same class loader) are
+    left out, so the output holds the game classes like a static restore does.
+    """
+    library_names = set()
+    for path in libraries_jars:
+        library_names.update(jar.classes(jar.read(path)))
+    dumped = jar.classes(jar.read(runtime_jar))
+    classes = {name: data for name, data in dumped.items() if name not in library_names}
+    with open_archive(config.ARCHIVE) as archive:
+        infos = [info for info in archive.infolist() if not info.is_dir() and not is_record(info.filename)]
+        resources = {info.filename: archive.read(info) for info in infos}
+    resources = {name: data for name, data in resources.items() if not name.endswith(".class")}
+    jar.write(output, {**resources, **classes})
+    from .. import java_tools
+    fixed = java_tools.fix(output)[str(output)]
+    return dict(
+        headline=(f"runtime dump: {len(classes)} game classes ({len(dumped) - len(classes)} library classes "
+                  f"left out), {len(resources)} resources, {fixed['nops']} nops removed"),
+        runtime_jar=str(runtime_jar), runtime_sha256=jar.sha256(runtime_jar),
+        archive=str(config.ARCHIVE), jvm_sha256=ctx.tables.jvm_sha256,
+        classes_in=len(dumped), classes_out=len(classes), resources=len(resources),
+        rejected_count=0, failures=[], array_stores=fixed["stores"], nops_removed=fixed["nops"],
+    )
 
 
 def restore_cached(ctx, name, path):

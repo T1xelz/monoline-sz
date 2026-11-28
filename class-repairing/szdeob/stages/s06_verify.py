@@ -16,7 +16,7 @@ def plan(ctx):
     from . import s01_restore
     inputs = [ctx.jar(stem)] + [ctx.variant_jar(n, stem) for n in range(config.VARIANT_COUNT)]
     inputs += s01_restore.library_jars(ctx)  # class path of the HotSpot check
-    if config.PREVIOUS_FINAL.is_file():
+    if config.COMPARE_PREVIOUS:
         inputs.append(config.PREVIOUS_FINAL)
     outputs = [ctx.out / "final.jar"] + [ctx.variant_jar(n, "final") for n in range(config.VARIANT_COUNT)]
     return dict(inputs=inputs, outputs=outputs, params=dict(stem=stem, procyon=config.PROCYON_SAMPLE))
@@ -144,7 +144,7 @@ def run(ctx):
 
     hotspot = hotspot_verify(ctx, source, classes, variants, stem, problems)
 
-    comparison = compare(config.PREVIOUS_FINAL, classes, ctx) if config.PREVIOUS_FINAL.is_file() else None
+    comparison = compare(config.PREVIOUS_FINAL, classes, ctx) if config.COMPARE_PREVIOUS else None
     if comparison and comparison["lost"]:
         problems["final:lost_classes"] = comparison["lost"]
 

@@ -33,19 +33,13 @@ jobs:
         env:
           SZDEOB_JDK: ${{ env.JAVA_HOME_17_X64 }}
 
-      - name: class-repairing tests
-        working-directory: class-repairing
-        run: .venv\Scripts\python.exe -m unittest discover tests -v
+      - name: Tests (sz test)
+        shell: pwsh
+        run: ./sz.cmd test
 
-      - name: remapper tests
-        working-directory: remapper
-        run: .\gradlew.bat --no-daemon test
-
-      - name: jvm-native tests
-        run: ctest --test-dir jvm-native/build -C Release --output-on-failure
-
-      - name: jvm-tools tests
-        working-directory: jvm-tools
+      - name: sz command smoke test
+        shell: pwsh
         run: |
-          .venv\Scripts\python.exe -m unittest discover tests -v
-          .venv\Scripts\python.exe sz.py --help
+          ./sz.cmd help
+          ./sz.cmd status
+          ./sz.cmd -h

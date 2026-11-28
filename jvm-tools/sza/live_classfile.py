@@ -151,12 +151,27 @@ def dump_live_class(runtime, class_name):
     interface_count = process.u32(interfaces) if interfaces else 0
     if interface_count > 0xffff:
         raise UnsupportedClass("live_interfaces", str(interface_count))
-    # This build keeps only the transitive interface list. The declared ones are
-    # those named by a Class entry of the class's own pool (javac adds each).
-    # shortcut: an inherited interface the code also references stays listed,
-    # which is redundant but valid; refit if a local-interfaces field is found.
-    indices = [class_index(process.ptr(interfaces + 8 + index * 8)) for index in range(interface_count)]
-    declared = [index for index in indices if pool.entries[pool.entries[index][1]][1] in own_classes]
+    # This build keeps only the transitive interface list (+0xb8 points at the same
+    # array). Declared here: named by a Class entry of the class's own pool (javac
+    # adds each) and not already inherited from the superclass. Listing those again
+    # makes ASM frame computation (narumi) merge types wrongly. One that also comes
+    # through another declared interface stays, and so does an inherited one the
+    # class calls through an InterfaceMethodref: `I.super.m()` needs I direct.
+    # shortcut: a redundant declaration of the source (Serializable also on the
+    # superclass) is dropped; the class implements the same set, getInterfaces()
+    # lists fewer. Refit if a local-interfaces array turns up in a later build.
+    def transitive(pointer):
+        table = process.ptr(pointer + 0x118) if pointer else 0
+        return {process.ptr(table + 8 + i * 8) for i in range(process.u32(table))} if table else set()
+
+    pointers = [process.ptr(interfaces + 8 + index * 8) for index in range(interface_count)]
+    named = [pointer for pointer in pointers if (_klass_name(runtime, pointer) or "").encode() in own_classes]
+    # Owners of InterfaceMethodrefs: `I.super.m()` (invokespecial) needs I direct.
+    interface_owners = {pool.entries[pool.entries[value[0]][1]][1]
+                        for tag, value in pool.entries if tag == 11}
+    inherited = transitive(process.ptr(address + 0xc0))
+    declared = [class_index(pointer) for pointer in named
+                if pointer not in inherited or (_klass_name(runtime, pointer) or "").encode() in interface_owners]
     header = pack(">4H", flags, this_class, super_class, len(declared))
     for index in declared:
         header += pack(">H", index)

@@ -42,7 +42,10 @@ SUPPORTED_JVM_SHA256 = "39719e60586819b11dee9dc04ed64077da8f7d09ad1025a0b148d7b9
 # Families of class variants: the loader picks one of `<name>_$$ext$0..9` per launch.
 # The base jar gets exactly this variant of every family; all of them go to out/variants/<n>/.
 DEFAULT_VARIANT = int(os.environ.get("SZDEOB_VARIANT", "0"))
-VARIANT_COUNT = 10
+# Runtime mode: classes come from a jar dumped from the running game
+# (`sz class-dump --all`), which already holds the variant the game loaded.
+RUNTIME_JAR = _path("SZDEOB_RUNTIME_JAR", "") if os.environ.get("SZDEOB_RUNTIME_JAR") else None
+VARIANT_COUNT = 0 if RUNTIME_JAR else 10
 
 # Optional cleanup transformers (s07). UniversalFlow is always applied in s06.
 CLEANUP = os.environ.get("SZDEOB_CLEANUP", "0") == "1"
@@ -54,6 +57,8 @@ PROCYON_SAMPLE = 3
 
 # Previous build used by s08 for the comparison report.
 PREVIOUS_FINAL = _path("SZDEOB_PREVIOUS", ROOT / "local" / "previous-final.jar")
+# A runtime dump holds only the loaded classes, so a static build is no baseline for it.
+COMPARE_PREVIOUS = PREVIOUS_FINAL.is_file() and RUNTIME_JAR is None
 
 # Per-class caches (check results, narumi output) under out/cache/; `--no-cache` turns them off.
 CLASS_CACHE = os.environ.get("SZDEOB_NO_CACHE", "0") != "1"

@@ -51,6 +51,14 @@ def declarations(data):
 
 def run(ctx):
     entries = jar.read(ctx.jar(s01_restore.OUTPUT))
+    if config.RUNTIME_JAR:
+        # A runtime dump already holds the one variant of each family the game loaded.
+        jar.write(ctx.jar(OUTPUT), entries)
+        classes = jar.classes(entries)
+        return dict(headline=f"runtime dump: variants as loaded by the game, {len(classes)} classes",
+                    classes_in=len(classes), classes_out=len(classes), changed=0, families=0,
+                    variants_decoded=0, variants_total=0, rejected_count=0, chosen={},
+                    distinct_declaration_sets={}, unreadable_not_variants=[], variants=[])
     classes = jar.classes(entries)
     defined = {jar.class_name(name) for name in classes}
     decoder = ctx.tables.decoder()
