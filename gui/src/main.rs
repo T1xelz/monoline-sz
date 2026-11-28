@@ -5,6 +5,7 @@
 
 mod runner;
 mod serve;
+mod browser;
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -74,7 +75,10 @@ struct App {
     filter: String,
     selected: Option<String>,
     dump_output: String,
-    member_filter: String,
+    browser: browser::Browser,
+    object_open: bool,
+    object_history: Vec<String>,
+    object_limit: u32,
     dialog: Option<Job>,
     pending_dump: Option<(Vec<String>, bool)>,
     notice: Option<String>,
@@ -95,7 +99,10 @@ impl App {
             filter: String::new(),
             selected: None,
             dump_output,
-            member_filter: String::new(),
+            browser: browser::Browser::default(),
+            object_open: false,
+            object_history: Vec::new(),
+            object_limit: 50,
             dialog: None,
             pending_dump: None,
             notice: None,
@@ -309,6 +316,7 @@ impl App {
         let mut refresh = false;
         let mut dump: Option<(Vec<String>, bool)> = None;
         let mut open_output = None;
+        let mut browser_action = None;
         let classes = serve.classes();
         let filter = normalized_filter(&self.filter);
         let shown: Vec<&String> = classes.iter().filter(|name| matches_filter(name, &filter)).collect();
@@ -396,7 +404,7 @@ impl App {
                 Some(Err(error)) => {
                     ui.colored_label(Color32::from_rgb(230, 90, 80), error);
                 }
-                Some(Ok(info)) => class_card(ui, info, &mut self.member_filter),
+                Some(Ok(info)) => browser_action = self.browser.show(ui, info, serve),
             }
         });
         if refresh {
@@ -405,13 +413,79 @@ impl App {
         if let Some(name) = clicked {
             serve.request_class(&name);
             self.selected = Some(name);
-            self.member_filter.clear();
+            self.browser = browser::Browser::default();
+            browser_action = None;
+        }
+        if let Some(action) = browser_action {
+            match action {
+                browser::Action::Statics => {
+                    if let Some(name) = &self.selected {
+                        serve.request_statics(name);
+                    }
+                }
+                browser::Action::Preview { kind, method } => {
+                    if let Some(name) = &self.selected {
+                        serve.request_preview(name, kind, method.as_ref().map(|m| m.0.as_str()), method.as_ref().map(|m| m.1.as_str()));
+                    }
+                }
+                browser::Action::Object(address) => {
+                    serve.request_object(&address, self.object_limit);
+                    self.object_history = vec![address];
+                    self.object_open = true;
+                }
+            }
         }
         if let Some((names, all)) = dump {
             self.choose_dump(names, all, self.dump_folder);
         }
         if let Some(output) = open_output {
             self.open_result(&output);
+        }
+    }
+
+    fn object_window(&mut self, ctx: &egui::Context) {
+        let Some(serve) = &mut self.serve else { return };
+        let mut requested = None;
+        egui::Window::new("Объект").open(&mut self.object_open).default_size([720.0, 440.0]).show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(self.object_history.len() > 1 && !serve.busy(), egui::Button::new("Назад")).clicked() {
+                    self.object_history.pop();
+                    requested = self.object_history.last().cloned();
+                }
+                if ui.add_enabled(!serve.busy(), egui::Button::new("Обновить")).clicked() {
+                    requested = self.object_history.last().cloned();
+                }
+                ui.label("Показать полей / элементов:");
+                ui.add(egui::DragValue::new(&mut self.object_limit).range(1..=200));
+            });
+            ui.label(RichText::new("Снимок памяти: если объект переместился, перечитайте исходное static-поле.").weak());
+            if serve.object_loading() {
+                ui.spinner();
+            } else {
+                match serve.object() {
+                    Some(Ok(inspection)) => {
+                        ui.heading(&inspection.name);
+                        if let Some(address) = &inspection.address {
+                            ui.monospace(address);
+                        }
+                        if let Some(length) = inspection.length {
+                            ui.label(format!("Элементов: {length}"));
+                        }
+                        if inspection.truncated {
+                            ui.label("Показана часть значений. Увеличьте лимит и нажмите «Обновить».");
+                        }
+                        if let Some(address) = browser::inspection_table(ui, inspection, "") {
+                            self.object_history.push(address.clone());
+                            requested = Some(address);
+                        }
+                    }
+                    Some(Err(error)) => { ui.colored_label(Color32::LIGHT_RED, error); }
+                    None => { ui.label("Выберите объект в static-поле."); }
+                }
+            }
+        });
+        if let Some(address) = requested {
+            serve.request_object(&address, self.object_limit);
         }
     }
 }
@@ -442,61 +516,6 @@ fn open_folder(path: &Path) -> Result<(), String> {
     };
     Command::new("explorer.exe").arg(folder).creation_flags(runner::NO_WINDOW)
         .spawn().map(|_| ()).map_err(|error| format!("Не удалось открыть папку: {error}"))
-}
-
-fn class_card(ui: &mut egui::Ui, info: &serve::ClassInfo, member_filter: &mut String) {
-    ui.horizontal_wrapped(|ui| {
-        ui.heading(&info.name);
-        if ui.button("Копировать имя").clicked() {
-            ui.ctx().copy_text(info.name.clone());
-        }
-    });
-    egui::CollapsingHeader::new("Сведения о классе").show(ui, |ui| {
-        egui::Grid::new("class_head").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
-            ui.label("Klass");
-            ui.monospace(&info.klass);
-            ui.end_row();
-            ui.label("модификаторы");
-            ui.label(format!("{}  ({:#06x}), class file {}", info.modifiers.join(" "), info.flags, info.version));
-            ui.end_row();
-            ui.label("наследует");
-            ui.label(if info.superclasses.is_empty() { "—".to_string() } else { info.superclasses.join("  <  ") });
-            ui.end_row();
-            ui.label("интерфейсы");
-            ui.label(if info.interfaces.is_empty() { "—".to_string() } else { info.interfaces.join(", ") });
-            ui.end_row();
-        });
-    });
-    ui.add_space(6.0);
-    ui.add(egui::TextEdit::singleline(member_filter).hint_text("Поиск по полям, методам и типам…").desired_width(f32::INFINITY));
-    let filter = normalized_filter(member_filter);
-    let fields: Vec<_> = info.fields.iter().filter(|field| matches_filter(&field.name, &filter) || matches_filter(&field.descriptor, &filter)).collect();
-    let methods: Vec<_> = info.methods.iter().filter(|method| matches_filter(&method.name, &filter) || matches_filter(&method.descriptor, &filter)).collect();
-    if fields.is_empty() && methods.is_empty() && !filter.is_empty() {
-        ui.label("Подходящих полей и методов нет.");
-    }
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        egui::CollapsingHeader::new(format!("Поля ({} из {})", fields.len(), info.fields.len())).id_salt("fields_header").default_open(true).show(ui, |ui| {
-            egui::Grid::new("fields").striped(true).num_columns(4).show(ui, |ui| {
-                for field in fields {
-                    ui.monospace(format!("+{:#x}", field.offset));
-                    ui.monospace(format!("{:04x}", field.flags));
-                    ui.label(if field.r#static { "static" } else { "" });
-                    ui.monospace(format!("{} {}", field.descriptor, field.name));
-                    ui.end_row();
-                }
-            });
-        });
-        egui::CollapsingHeader::new(format!("Методы ({} из {})", methods.len(), info.methods.len())).id_salt("methods_header").default_open(true).show(ui, |ui| {
-            egui::Grid::new("methods").striped(true).num_columns(2).show(ui, |ui| {
-                for method in methods {
-                    ui.monospace(format!("{:04x}", method.flags));
-                    ui.monospace(format!("{}{}", method.name, method.descriptor));
-                    ui.end_row();
-                }
-            });
-        });
-    });
 }
 
 impl Drop for App {
@@ -540,6 +559,7 @@ impl eframe::App for App {
             Tab::Build => self.build_tab(ui),
             Tab::Classes => self.classes_tab(ui),
         });
+        self.object_window(ui.ctx());
         // Child processes report on their own threads; keep the view current while any runs.
         let busy = self.job_running() || self.status_job.is_some() || self.dialog.is_some() || self.serve.as_ref().is_some_and(Serve::busy);
         if busy {

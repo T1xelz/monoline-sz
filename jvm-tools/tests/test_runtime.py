@@ -119,11 +119,24 @@ class ServeTests(unittest.TestCase):
             {"id": 1, "op": "classes"},
             {"id": 2, "op": "class", "name": "a/B"},
             {"id": 3, "op": "nope"},
+            {"id": 4, "op": "statics", "name": "a/B"},
+            {"id": 5, "op": "object", "address": "0x10000", "limit": 2},
+            {"id": 6, "op": "preview", "name": "a/B", "kind": "bytecode", "method": "run", "descriptor": "()V"},
+            {"id": 7, "op": "preview", "name": "a/B", "kind": "invalid"},
         ])
+
+        def preview(rt, name, kind, method=None, descriptor=None):
+            if kind == "invalid":
+                raise ValueError("unsupported preview kind")
+            return dict(kind=kind, name=name, method=method, descriptor=descriptor, text="RETURN")
+
         out = io.StringIO()
         with patch.object(sz, "JavaRuntime", lambda p: runtime), \
                 patch.object(sz, "klass_arg", lambda rt, p, name: name), \
                 patch.object(sz, "class_info", lambda rt, p, klass: {"name": klass}), \
+                patch.object(sz, "static_fields", lambda rt, name: {"name": name, "fields": []}), \
+                patch.object(sz, "inspect_object", lambda rt, address, limit: {"address": address, "length": limit}), \
+                patch.object(sz, "preview_class", side_effect=preview), \
                 patch("sys.stdin", io.StringIO(requests)), redirect_stdout(out):
             sz.cmd_serve(FakeProcess(), SimpleNamespace())
         answers = [json.loads(line) for line in out.getvalue().splitlines()]
@@ -132,6 +145,10 @@ class ServeTests(unittest.TestCase):
         self.assertEqual(answers[2], {"id": 2, "ok": True, "result": {"name": "a/B"}})
         self.assertFalse(answers[3]["ok"])
         self.assertIn("unknown op", answers[3]["error"])
+        self.assertEqual(answers[4]["result"], {"name": "a/B", "fields": []})
+        self.assertEqual(answers[5]["result"], {"address": "0x10000", "length": 2})
+        self.assertEqual(answers[6]["result"]["descriptor"], "()V")
+        self.assertIn("unsupported preview kind", answers[7]["error"])
 
 
 if __name__ == "__main__":

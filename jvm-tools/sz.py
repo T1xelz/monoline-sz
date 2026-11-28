@@ -22,6 +22,8 @@ from sza import (JavaObject, JavaRuntime, LoadedClass, Process, disasm,
                  write_simple_interface_previews)
 from sza import jvm_layout, method_check
 from sza.live_classfile import _klass_name
+from sza.inspection import inspect_object, static_fields
+from sza.class_preview import preview_class
 from szdeob import config as szdeob_config
 from szdeob.runtime.process import TYPES
 
@@ -278,7 +280,7 @@ def cmd_class_dump(p, a):
 def cmd_serve(p, a):
     """JSON lines on stdin/stdout for the GUI: one live JavaRuntime for every request.
 
-    Request  {"id": 1, "op": "classes" | "class" | "dump" | "refresh", ...}
+    Request  {"id": 1, "op": "classes" | "class" | "statics" | "object" | "preview" | "dump" | "refresh", ...}
     Answer   {"id": 1, "ok": true, "result": ...}  or  {"id": 1, "ok": false, "error": "..."}
     A dump also sends {"id": 1, "progress": [done, total]} lines.
     """
@@ -304,6 +306,13 @@ def cmd_serve(p, a):
                     result = [dict(name=c.name.replace(".", "/"), klass=hex(c.address)) for c in rt.classes]
                 elif op == "class":
                     result = class_info(rt, p, klass_arg(rt, p, request["name"]))
+                elif op == "statics":
+                    result = static_fields(rt, request["name"])
+                elif op == "object":
+                    result = inspect_object(rt, request["address"], request.get("limit", 50))
+                elif op == "preview":
+                    result = preview_class(rt, request["name"], request["kind"],
+                                           request.get("method"), request.get("descriptor"))
                 elif op == "dump":
                     names = class_names(rt, request.get("names", []), request.get("all", False))
                     last = [0]

@@ -111,6 +111,29 @@ with Process("stalzonew.exe") as p:
 | `sza/live_classfile.py`, `sza/class_skeleton.py` | class-файлы и JAR-заготовки из живых метаданных |
 | `sza/method_check.py` | `verify-methods` |
 | `sza/disasm.py` | Capstone с подписями символов |
+| `sza/inspection.py` | структурированные значения static-полей и ограниченный просмотр объектов/массивов для GUI |
+| `sza/class_preview.py` | восстановление живого класса, JVM-инструкции ASM и Java Procyon |
+
+## Инспектор через `sz serve`
+
+Дополнительные запросы GUI (по одной JSON-строке; ответ содержит тот же `id`):
+
+```json
+{"id":1,"op":"statics","name":"org/lwjgl/Version"}
+{"id":2,"op":"object","address":"0x10000","limit":50}
+{"id":3,"op":"preview","name":"org/lwjgl/Version","kind":"bytecode","method":"getVersion","descriptor":"()Ljava/lang/String;"}
+{"id":4,"op":"preview","name":"org/lwjgl/Version","kind":"decompile"}
+```
+
+Для `object` используйте актуальный `value.address` из ответа чтения поля;
+`0x10000` выше — пример формата. Лимит 1–200. Значения передаются как `display`
+(числа не теряют точность в JSON), ссылки дополнительно содержат адрес и имя
+класса. Каждое поле может содержать свою ошибку. Ошибка запроса приходит как
+`ok:false`, процесс продолжает обслуживать следующие запросы.
+
+Байткод можно запросить для всего класса, убрав `method` и `descriptor`.
+Java возвращается для класса целиком. ASM/Procyon используются из установленного
+Recaf JAR (`SZDEOB_PROCYON`); JDK — из `SZDEOB_JDK`. Запуск Recaf не требуется.
 
 ## Ограничения
 

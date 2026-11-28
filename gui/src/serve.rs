@@ -42,6 +42,40 @@ pub struct ClassInfo {
     pub methods: Vec<Method>,
 }
 
+#[derive(Deserialize, Clone)]
+pub struct InspectedValue {
+    pub display: String,
+    pub address: Option<String>,
+    pub class_name: Option<String>,
+}
+
+#[derive(Deserialize, Clone)]
+pub struct InspectedField {
+    pub name: String,
+    pub descriptor: String,
+    pub declaring_class: String,
+    pub value: Option<InspectedValue>,
+    pub error: Option<String>,
+}
+
+#[derive(Deserialize, Clone)]
+pub struct Inspection {
+    pub name: String,
+    pub address: Option<String>,
+    pub fields: Vec<InspectedField>,
+    pub length: Option<u64>,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Deserialize, Clone)]
+pub struct Preview {
+    pub text: String,
+    pub kind: String,
+    pub method: Option<String>,
+    pub descriptor: Option<String>,
+}
+
 pub enum ServeState {
     Starting,
     Ready,
@@ -52,6 +86,9 @@ enum Pending {
     Classes,
     Class(String),
     Dump,
+    Statics(String),
+    Object(String),
+    Preview(String),
 }
 
 #[derive(Default)]
@@ -108,6 +145,14 @@ pub struct Serve {
     wanted: Option<String>,
     details: Option<Result<ClassInfo, String>>,
     dump: DumpState,
+    statics: Option<Result<Inspection, String>>,
+    object: Option<Result<Inspection, String>>,
+    preview: Option<Result<Preview, String>>,
+    wanted_object: Option<String>,
+    preview_id: Option<u64>,
+    statics_id: Option<u64>,
+    object_id: Option<u64>,
+    preview_target: Option<(String, Option<String>, Option<String>)>,
 }
 
 impl Serve {
@@ -163,6 +208,14 @@ impl Serve {
             wanted: None,
             details: None,
             dump: DumpState::default(),
+            statics: None,
+            object: None,
+            preview: None,
+            wanted_object: None,
+            preview_id: None,
+            statics_id: None,
+            object_id: None,
+            preview_target: None,
         }
     }
 
@@ -181,6 +234,14 @@ impl Serve {
             wanted: None,
             details: None,
             dump: DumpState::default(),
+            statics: None,
+            object: None,
+            preview: None,
+            wanted_object: None,
+            preview_id: None,
+            statics_id: None,
+            object_id: None,
+            preview_target: None,
         }
     }
 
@@ -199,6 +260,31 @@ impl Serve {
 
     pub fn details(&self) -> Option<&Result<ClassInfo, String>> {
         self.details.as_ref()
+    }
+
+    pub fn statics(&self) -> Option<&Result<Inspection, String>> {
+        self.statics.as_ref()
+    }
+
+    pub fn object(&self) -> Option<&Result<Inspection, String>> {
+        self.object.as_ref()
+    }
+
+    pub fn preview_for(&self, kind: &str, method: Option<&str>, descriptor: Option<&str>) -> Option<&Result<Preview, String>> {
+        self.preview_target.as_ref().filter(|target| target.0 == kind && target.1.as_deref() == method && target.2.as_deref() == descriptor)
+            .and(self.preview.as_ref())
+    }
+
+    pub fn statics_loading(&self) -> bool {
+        self.statics_id.is_some_and(|id| self.pending.contains_key(&id))
+    }
+
+    pub fn preview_loading(&self) -> bool {
+        self.preview_id.is_some_and(|id| self.pending.contains_key(&id))
+    }
+
+    pub fn object_loading(&self) -> bool {
+        self.object_id.is_some_and(|id| self.pending.contains_key(&id))
     }
 
     pub fn dump_status(&self) -> Option<&str> {
@@ -244,7 +330,32 @@ impl Serve {
     pub fn request_class(&mut self, name: &str) {
         self.wanted = Some(name.to_string());
         self.details = None;
+        self.statics = None;
+        self.preview = None;
+        self.preview_id = None;
+        self.preview_target = None;
+        self.statics_id = None;
         self.request(json!({"op": "class", "name": name}), Pending::Class(name.to_string()));
+    }
+
+    pub fn request_statics(&mut self, name: &str) {
+        self.statics = None;
+        self.statics_id = Some(self.next_id);
+        self.request(json!({"op": "statics", "name": name}), Pending::Statics(name.to_string()));
+    }
+
+    pub fn request_object(&mut self, address: &str, limit: u32) {
+        self.object = None;
+        self.object_id = Some(self.next_id);
+        self.wanted_object = Some(address.to_string());
+        self.request(json!({"op": "object", "address": address, "limit": limit}), Pending::Object(address.to_string()));
+    }
+
+    pub fn request_preview(&mut self, name: &str, kind: &str, method: Option<&str>, descriptor: Option<&str>) {
+        self.preview = None;
+        self.preview_id = Some(self.next_id);
+        self.preview_target = Some((kind.to_string(), method.map(str::to_string), descriptor.map(str::to_string)));
+        self.request(json!({"op": "preview", "name": name, "kind": kind, "method": method, "descriptor": descriptor}), Pending::Preview(name.to_string()));
     }
 
     pub fn dump(&mut self, names: Vec<String>, all: bool, output: &str) {
@@ -311,6 +422,21 @@ impl Serve {
                 Pending::Dump => {
                     self.dump.finish(&result, (!ok).then_some(error.as_str()));
                 }
+                Pending::Statics(name) => {
+                    if self.wanted.as_deref() == Some(name.as_str()) && self.statics_id == Some(id) {
+                        self.statics = Some(if ok { serde_json::from_value(result).map_err(|e| e.to_string()) } else { Err(error) });
+                    }
+                }
+                Pending::Object(address) => {
+                    if self.wanted_object.as_deref() == Some(address.as_str()) && self.object_id == Some(id) {
+                        self.object = Some(if ok { serde_json::from_value(result).map_err(|e| e.to_string()) } else { Err(error) });
+                    }
+                }
+                Pending::Preview(name) => {
+                    if self.wanted.as_deref() == Some(name.as_str()) && self.preview_id == Some(id) {
+                        self.preview = Some(if ok { serde_json::from_value(result).map_err(|e| e.to_string()) } else { Err(error) });
+                    }
+                }
             }
         }
     }
@@ -319,6 +445,58 @@ impl Serve {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_inspection_and_preview_answers_do_not_replace_the_current_selection() {
+        let child = Command::new("cmd").args(["/C", "exit 0"]).creation_flags(NO_WINDOW).spawn().unwrap();
+        let mut serve = Serve::failed(child, "test".into());
+        let (send, messages) = channel();
+        serve.messages = messages;
+        serve.state = ServeState::Ready;
+        serve.wanted = Some("a/New".into());
+        serve.wanted_object = Some("0x20000".into());
+        serve.preview_id = Some(4);
+        serve.pending.insert(1, Pending::Statics("a/Old".into()));
+        serve.pending.insert(2, Pending::Object("0x10000".into()));
+        serve.pending.insert(3, Pending::Preview("a/New".into()));
+        serve.pending.insert(4, Pending::Preview("a/New".into()));
+        send.send(Some(json!({"id": 1, "ok": true, "result": {"name": "a/Old", "fields": []}}))).unwrap();
+        send.send(Some(json!({"id": 2, "ok": true, "result": {"name": "Old object", "fields": []}}))).unwrap();
+        send.send(Some(json!({"id": 3, "ok": true, "result": {"kind": "bytecode", "text": "old code"}}))).unwrap();
+        serve.poll();
+        assert!(serve.statics().is_none());
+        assert!(serve.object().is_none());
+        assert!(serve.preview.is_none());
+        send.send(Some(json!({"id": 4, "ok": true, "result": {"kind": "decompile", "text": "new code"}}))).unwrap();
+        serve.poll();
+        assert_eq!(serve.preview.as_ref().unwrap().as_ref().unwrap().text, "new code");
+        assert!(!serve.preview_loading());
+    }
+
+    #[test]
+    fn preview_errors_are_bound_to_kind_and_overload() {
+        let child = Command::new("cmd").args(["/C", "exit 0"]).creation_flags(NO_WINDOW).spawn().unwrap();
+        let mut serve = Serve::failed(child, "test".into());
+        serve.preview = Some(Err("broken method".into()));
+        serve.preview_target = Some(("bytecode".into(), Some("run".into()), Some("()V".into())));
+        assert!(serve.preview_for("bytecode", Some("run"), Some("()V")).unwrap().is_err());
+        assert!(serve.preview_for("bytecode", Some("run"), Some("(I)V")).is_none());
+        assert!(serve.preview_for("decompile", None, None).is_none());
+    }
+
+    #[test]
+    fn reselecting_same_class_does_not_accept_old_static_values() {
+        let child = Command::new("cmd").args(["/C", "exit 0"]).creation_flags(NO_WINDOW).spawn().unwrap();
+        let mut serve = Serve::failed(child, "test".into());
+        let (send, messages) = channel();
+        serve.messages = messages;
+        serve.wanted = Some("a/A".into());
+        serve.statics_id = Some(2);
+        serve.pending.insert(1, Pending::Statics("a/A".into()));
+        send.send(Some(json!({"id": 1, "ok": true, "result": {"name": "a/A", "fields": []}}))).unwrap();
+        serve.poll();
+        assert!(serve.statics.is_none());
+    }
 
     #[test]
     fn partial_dump_keeps_every_error_and_written_output() {
