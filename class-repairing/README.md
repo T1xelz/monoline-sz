@@ -63,33 +63,8 @@ cargo build --release --manifest-path native\archive_cipher\Cargo.toml
   `target/release/restore-tables-*.bin`. `SZDEOB_NATIVE=0` выключает Rust для
   перевода записей.
 
-`szdeob.encoder.encode_class_records()` принимает стандартный class-file и
-возвращает список записей: основной класс и, если понижение лямбд создало их,
-synthetic helper-классы. `encode_class_record()` остаётся обёрткой для входа,
-который создаёт ровно одну запись. Каждая запись содержит внутреннее имя,
-имя архивного entry и шифротекст E629. Реализовано
-преобразование полей и поддержанного набора атрибутов, интерфейсных ссылок,
-аннотаций и отладочных таблиц; конструкторов с перегрузками и `this(...)`;
-методов с базовыми и индексированными инструкциями, `wide`, ветвлениями, обоими
-switch-видами, массивами, вызовами, `<clinit>` и обработчиками исключений.
-`invokeinterface` и `multianewarray` проверены в игре на class-файле
-`javac --release 9`. Metadata BCI переносится при расширении защищённых
-инструкций. Доступен ограниченный length-preserving патч по имени и дескриптору
-метода; произвольная вставка кода с пересчётом смещений ещё не реализована.
-
-JDK 9 `StringConcatFactory.makeConcat` и `makeConcatWithConstants` предварительно
-понижаются ASM до обычных инструкций. `LambdaMetafactory.metafactory` заменяется
-synthetic helper-классами, которые также кодируются как E629-записи. LDC-константы
-`MethodHandle` и `MethodType` заменяются вызовами `MethodHandles.lookup()` и
-`MethodType.fromMethodDescriptorString()`. Проверенная форма
-`LambdaMetafactory.altMetafactory` также поддержана с helper-классами. Неизвестные
-пользовательские атрибуты сохраняются как opaque bytes на уровнях класса, поля,
-метода и `Code`; CP-ссылки внутри такого payload не перенумеровываются без его
-схемы. Пользовательские bootstrap-методы, CP-теги 15–20 и стандартные атрибуты,
-которых ещё нет в реконструкторе, не поддержаны. Результат поддержанных форм проверяется
-обратным декодированием и `restore_class()`; подтверждённые наборы дополнительно
-проверяются в JVM и игре. Цель — все допустимые class-файлы JDK 9 и редактирование
-их байткода — не достигнута.
+Обратное преобразование своих классов в E629 (`python -m szdeob encode`) описано
+в [docs/encoding.md](docs/encoding.md).
 
 narumi собирается один раз, коммит `aec685c` из `Diobf/Deobfuscator`:
 
@@ -127,11 +102,7 @@ Maven 3.9.9 (`apache-maven-3.9.9-bin.zip` с
 
 | файл | что там |
 |---|---|
-| [docs/encoding.md](docs/encoding.md) | свои классы в формате STALZONE: энкодер, загрузка в игру, границы |
-| [docs/encoding-plan.md](docs/encoding-plan.md) | план полного преобразования стандартных классов и следующий этап |
-| [docs/encoding-verification.md](docs/encoding-verification.md) | воспроизводимая проверка E629, корпус, результаты |
-| [docs/encoding-libraries.md](docs/encoding-libraries.md) | упаковка библиотек в E629 |
-| [docs/runtime-encoding-status.md](docs/runtime-encoding-status.md) | классы, которые JDK создаёт во время исполнения |
+| [docs/encoding.md](docs/encoding.md) | свои классы и библиотеки в формате E629: упаковка, загрузка в игру, что поддерживается, проверка |
 | [docs/parser-trace.md](docs/parser-trace.md) | трассировка нативного парсера E629 |
 | [docs/RESULT_OPCODE_VERIFICATION.md](docs/RESULT_OPCODE_VERIFICATION.md) | сверка опкодов декодера с интерпретатором (`opcode-verification.json`) |
 

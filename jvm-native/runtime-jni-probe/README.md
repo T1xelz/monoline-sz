@@ -8,12 +8,10 @@ does not establish a callable function boundary in this JVM.
 
 ## Result: standard slots are unusable
 
-2026-11-28, PID **13336**, JVM SHA-256
+Measured on JVM SHA-256
 `39719e60586819b11dee9dc04ed64077da8f7d09ad1025a0b148d7b9f78a44cb`.
-The requested historical PID 14968 no longer existed; the process was resolved
-again by its `stalzonew` name immediately before loading.
 
-Input: `sz_runtime_jni_gate_20261128.dll`, built with MSVC 19.51.36260,
+Input: `sz_runtime_jni_probe.dll` (loaded under a fresh name), built with MSVC 19.51.36260,
 Unicorn 2.1.4, JNI headers from local JDK 17. Only the declarations and
 standard slot indices come from those headers; no desktop `jvm.lib` is linked.
 
@@ -33,7 +31,7 @@ inspection rejected the table before execution:
 | SetByteArrayRegion | 208 | `0x1d9fe80` | Five bytes inside `66 44 0f 7f 5c 24 60` (`movdqa [rsp+0x60],xmm11`, starts at RVA `0x1d9fe7b`) |
 | ExceptionCheck | 228 | `0x1d95880` | Starts with `rol dword ptr [rcx],1`, followed by arithmetic on pre-existing registers; calling this would modify memory at the supplied env |
 
-JVM base was `0x70890000`; absolute addresses are process-specific. The exact
+Absolute addresses are process-specific; RVAs belong to the JVM build above. The exact
 byte windows, decoded instructions and hash are in generated
 `build/jni-slots-current.json`. DLL logs are beside the DLL. No call to any of
 these six slots was attempted in the game. A matching instruction-interior
@@ -62,9 +60,9 @@ attachment and slot inventory:
 
 ```powershell
 $jniTarget = Get-Process stalzonew
-Copy-Item jvm-native/runtime-jni-probe/build/Release/sz_runtime_jni_probe.dll jvm-native/runtime-jni-probe/build/Release/sz_runtime_jni_gate_20261128.dll
-./jvm-native/tools/load-probe.ps1 -ProcessId $jniTarget.Id -DllPath jvm-native/runtime-jni-probe/build/Release/sz_runtime_jni_gate_20261128.dll
-jvm-tools/.venv/Scripts/python.exe jvm-native/runtime-jni-probe/inspect_slots.py jvm-native/runtime-jni-probe/build/Release/sz_runtime_jni_gate_20261128.log --out jvm-native/runtime-jni-probe/build/jni-slots-current.json
+Copy-Item jvm-native/runtime-jni-probe/build/Release/sz_runtime_jni_probe.dll jvm-native/runtime-jni-probe/build/Release/sz_runtime_jni_gate_001.dll
+./jvm-native/tools/load-probe.ps1 -ProcessId $jniTarget.Id -DllPath jvm-native/runtime-jni-probe/build/Release/sz_runtime_jni_gate_001.dll
+jvm-tools/.venv/Scripts/python.exe jvm-native/runtime-jni-probe/inspect_slots.py jvm-native/runtime-jni-probe/build/Release/sz_runtime_jni_gate_001.log --out jvm-native/runtime-jni-probe/build/jni-slots-current.json
 ```
 
 The inspector opens the process read-only and checks its executable name,

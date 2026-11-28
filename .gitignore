@@ -30,7 +30,6 @@ desktop.ini
 
 # Cross-session agent notes (findings go into the README/docs next to the code)
 HANDOFF*.md
-class-repairing/docs/converter-review-*.md
 
 # Game data never goes into git: client archives, string tables, dumps
 *.jar

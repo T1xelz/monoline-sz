@@ -30,7 +30,6 @@ build\install\remapper\bin\remapper map --out out\global
 | `src/main/kotlin/remapper/processor/` | процессоры: по одному на искомый класс игры (`impl/`) |
 | `src/main/kotlin/remapper/analysis/` | доступ к полям, кодеки закодированных полей, отпечатки вариантов, проверки определения варианта |
 | `src/main/kotlin/remapper/output/` | `mappings.json`, `mappings.hpp`, тесты кодеков |
-| `docs/` | найденные, но ещё не автоматизированные классы игры: `artifacts.md` (артефакты, редкость, детектор) |
 | `src/test/cpp/` | проверка `mappings.hpp`: компиляция в C++17/20, сверка с `mappings.json`, кейсы определения варианта и кодеков (нужен Visual Studio) |
 | `build/`, `.gradle/`, `out/` | выходы сборки и запусков, в git не входят |
 
