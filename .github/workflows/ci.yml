@@ -44,6 +44,8 @@ jobs:
       - name: jvm-native tests
         run: ctest --test-dir jvm-native/build -C Release --output-on-failure
 
-      - name: jvm-tools smoke test
+      - name: jvm-tools tests
         working-directory: jvm-tools
-        run: .venv\Scripts\python.exe sz.py --help
+        run: |
+          .venv\Scripts\python.exe -m unittest discover tests -v
+          .venv\Scripts\python.exe sz.py --help

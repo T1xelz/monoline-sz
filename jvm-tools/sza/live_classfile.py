@@ -12,7 +12,7 @@ _CLASSFILE_FIELD_FLAGS = 0x50df
 
 def _klass_name(runtime, pointer):
     """Internal name of a Klass: a known loaded class, an array built from its
-    element (layout_helper tag 2) or the mirror's cached name."""
+    element (layout_helper tag 2), the mirror's cached name or the decoded Klass name."""
     loaded = runtime.by_address.get(pointer)
     if loaded:
         return loaded.name.replace(".", "/")
@@ -20,7 +20,7 @@ def _klass_name(runtime, pointer):
     if process.u32(pointer + 8) >> 30 == 2:
         element = _klass_name(runtime, process.ptr(pointer + _ARRAY_ELEMENT_KLASS))
         return element and "[" + (element if element.startswith("[") else f"L{element};")
-    return _class_name(process, pointer)
+    return _class_name(process, pointer) or runtime.klass_name(pointer)
 
 
 class _LivePool:

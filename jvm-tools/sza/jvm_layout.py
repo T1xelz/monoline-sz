@@ -167,16 +167,19 @@ class _Emulator:
 
     ARENA = 0x100000000000
 
-    def __init__(self, memory):
+    def __init__(self, memory, checkpoints=None):
         self.memory = memory
         self.teb = None
+        # entry -> address where stop first matched. With it, later runs of the same
+        # code go there without a per-instruction hook; the result is checked again.
+        self.checkpoints = checkpoints
 
     def _tebs(self):
         if self.teb:
             yield self.teb
         yield from self.memory.process.tebs()
 
-    def _run(self, entry, rcx, teb, stop):
+    def _run(self, entry, rcx, teb, stop, hooked=False):
         machine = Uc(UC_ARCH_X86, UC_MODE_64)
         machine.mem_map(self.ARENA, 0x10000)
         stack, ret = self.ARENA + 0x8008, self.ARENA + 0xf000
@@ -195,21 +198,39 @@ class _Emulator:
                 uc.mem_write(page, data)
             return True
 
+        machine.hook_add(UC_HOOK_MEM_UNMAPPED, populate)
+        checkpoint = None if hooked or self.checkpoints is None else self.checkpoints.get(entry)
+        if checkpoint is not None:
+            try:
+                machine.emu_start(entry, checkpoint, count=_EMULATION_LIMIT)
+                if machine.reg_read(X.UC_X86_REG_RIP) == checkpoint:
+                    value = stop([machine.reg_read(r) for r in _GPRS])
+                    if value is not None:
+                        return value
+            except UcError:
+                pass
+            return self._run(entry, rcx, teb, stop, hooked=True)
+        return self._hooked(machine, entry, ret, stop)
+
+    def _hooked(self, machine, entry, ret, stop):
         found = []
 
         def code(uc, address, size, context):
             value = stop([uc.reg_read(r) for r in _GPRS])
             if value is not None:
-                found.append(value)
+                found.append((value, address))
                 uc.emu_stop()
 
-        machine.hook_add(UC_HOOK_MEM_UNMAPPED, populate)
         machine.hook_add(UC_HOOK_CODE, code)
         try:
             machine.emu_start(entry, ret, count=_EMULATION_LIMIT)
         except UcError:
             pass
-        return found[0] if found else None
+        if not found:
+            return None
+        if self.checkpoints is not None:
+            self.checkpoints[entry] = found[0][1]
+        return found[0][0]
 
     def run(self, entry, rcx, stop):
         """Return stop's first non-None value, trying thread environments in turn."""

@@ -3,11 +3,18 @@ import re
 from dataclasses import dataclass
 from struct import pack
 
-from unicorn import Uc, UcError, UC_ARCH_X86, UC_MODE_64, UC_HOOK_MEM_UNMAPPED
+from unicorn import Uc, UcError, UC_ARCH_X86, UC_MODE_64, UC_HOOK_MEM_UNMAPPED, UC_HOOK_MEM_WRITE
 from unicorn.x86_const import (
-    UC_X86_REG_GS_BASE, UC_X86_REG_R8, UC_X86_REG_RAX, UC_X86_REG_RCX,
-    UC_X86_REG_RDX, UC_X86_REG_RIP, UC_X86_REG_RSP,
+    UC_X86_REG_GS_BASE, UC_X86_REG_R8, UC_X86_REG_R9, UC_X86_REG_R10, UC_X86_REG_R11,
+    UC_X86_REG_R12, UC_X86_REG_R13, UC_X86_REG_R14, UC_X86_REG_R15, UC_X86_REG_RAX,
+    UC_X86_REG_RBP, UC_X86_REG_RBX, UC_X86_REG_RCX, UC_X86_REG_RDI, UC_X86_REG_RDX,
+    UC_X86_REG_RFLAGS, UC_X86_REG_RIP, UC_X86_REG_RSI, UC_X86_REG_RSP,
 )
+
+_ARENA = 0x100000000000  # private stack page for the emulated helpers
+_CLEARED = (UC_X86_REG_RAX, UC_X86_REG_RBX, UC_X86_REG_RDX, UC_X86_REG_RSI, UC_X86_REG_RDI,
+            UC_X86_REG_RBP, UC_X86_REG_R8, UC_X86_REG_R9, UC_X86_REG_R10, UC_X86_REG_R11,
+            UC_X86_REG_R12, UC_X86_REG_R13, UC_X86_REG_R14, UC_X86_REG_R15)
 
 from .hotspot import LoadedClass, system_loader_classes
 from .jvm_layout import _Emulator, _Memory, load as load_layout
@@ -15,6 +22,11 @@ from szdeob.runtime.process import MemError
 from szdeob.decoder.restore_class import UnsupportedClass
 
 _FIELD_TYPE = r"\[{0,255}(?:[BCDFIJSZ]|L[^.;\[\x00]+;)"
+# Hints for the Klass vtable slot whose code passes the class's own name Symbol
+# through a register (seen at 6, 8 and 32); every other slot is tried after them.
+_NAME_SLOT_HINTS = (6, 8, 32)
+_NAME_SLOT_LIMIT = 64
+_SYMBOL_TEXT = re.compile(rb"[A-Za-z0-9_$/\[;\-]+")
 _METHOD_DESCRIPTOR = re.compile(rf"\((?:{_FIELD_TYPE})*\)(?:V|{_FIELD_TYPE})")
 
 
@@ -78,6 +90,10 @@ class JavaRuntime:
         self._string_array_klass = process.u32(name_array + 8) << L.narrow_shift
         self._fields = {}
         self._teb = None
+        self._uc = None
+        self._names = {}
+        self._checkpoints = {}
+        self._name_slot = None
 
     def find_class(self, name):
         try:
@@ -85,38 +101,61 @@ class JavaRuntime:
         except KeyError:
             raise LookupError(f"class {name!r} is absent from the system loader") from None
 
+    def _machine(self):
+        """One Unicorn for every helper call: game pages are mapped once, on first use."""
+        if self._uc is None:
+            process = self.process
+            machine = Uc(UC_ARCH_X86, UC_MODE_64)
+            machine.mem_map(_ARENA, 0x10000)
+            dirty = set()
+
+            def populate(uc, access, address, size, value, context):
+                try:
+                    for page in range(address & ~4095, ((address + size - 1) & ~4095) + 1, 4096):
+                        data = process.read(page, 4096)
+                        uc.mem_map(page, 4096)
+                        uc.mem_write(page, data)
+                    return True
+                except MemError:
+                    return False
+
+            def written(uc, access, address, size, value, context):
+                if not _ARENA <= address < _ARENA + 0x10000:
+                    dirty.add(address & ~4095)
+
+            machine.hook_add(UC_HOOK_MEM_UNMAPPED, populate)
+            machine.hook_add(UC_HOOK_MEM_WRITE, written)
+            self._uc, self._uc_dirty = machine, dirty
+        return self._uc
+
     def _emulate(self, klass, entry, checkpoint=None, fields=False, teb=0):
-        process = self.process
-        machine = Uc(UC_ARCH_X86, UC_MODE_64)
-        arena = 0x100000000000
-        machine.mem_map(arena, 0x10000)
-        stack = arena + 0x8008
-        return_address = arena + 0xf000
+        machine = self._machine()
+        stack = _ARENA + 0x8008
+        return_address = _ARENA + 0xf000
+        machine.mem_write(_ARENA, bytes(0x10000))
         machine.mem_write(stack, pack("<Q", return_address))
         result_register = UC_X86_REG_R8 if fields else UC_X86_REG_RCX
         if checkpoint is None:
             checkpoint = return_address
             result_register = UC_X86_REG_RAX
+        for register in _CLEARED:  # as on a fresh machine, so earlier calls leave no trace
+            machine.reg_write(register, 0)
+        machine.reg_write(UC_X86_REG_RFLAGS, 2)
         machine.reg_write(UC_X86_REG_RSP, stack)
-        machine.reg_write(UC_X86_REG_RCX, arena + 0x1000 if fields else klass)
+        machine.reg_write(UC_X86_REG_RCX, _ARENA + 0x1000 if fields else klass)
         machine.reg_write(UC_X86_REG_RDX, klass if fields else 0)
         machine.reg_write(UC_X86_REG_GS_BASE, teb)
-
-        def populate(uc, access, address, size, value, context):
-            try:
-                for page in range(address & ~4095, ((address + size - 1) & ~4095) + 1, 4096):
-                    data = process.read(page, 4096)
-                    uc.mem_map(page, 4096)
-                    uc.mem_write(page, data)
-                return True
-            except MemError:
-                return False
-
-        machine.hook_add(UC_HOOK_MEM_UNMAPPED, populate)
-        machine.emu_start(entry, checkpoint, timeout=1_000_000, count=100_000)
-        if machine.reg_read(UC_X86_REG_RIP) != checkpoint:
+        try:
+            machine.emu_start(entry, checkpoint, count=100_000)  # a timeout would start a watchdog thread per call
+            stopped = machine.reg_read(UC_X86_REG_RIP)
+            result = machine.reg_read(result_register)
+        finally:
+            for page in self._uc_dirty:  # pages the helper wrote are reread from the game next time
+                machine.mem_unmap(page, 4096)
+            self._uc_dirty.clear()
+        if stopped != checkpoint:
             raise ValueError("metadata helper did not reach its measured checkpoint")
-        return machine.reg_read(result_register)
+        return result
 
     def declared_fields(self, klass):
         if isinstance(klass, str):
@@ -316,9 +355,61 @@ class JavaRuntime:
             raise ValueError("constant-pool accessor yielded no pool for this Klass")
         return pool
 
+    def _symbol_text(self, value):
+        """Text of a Symbol at value if it looks like a class name, else None."""
+        if not 0x10000 < value < 1 << 47:
+            return None
+        try:
+            length = self.process.u16(value)
+            if not 1 <= length <= 512:
+                return None
+            text = self.process.read(value + self.layout.symbol_header, length)
+        except MemError:
+            return None
+        return text.decode() if _SYMBOL_TEXT.fullmatch(text) else None
+
+    def _first_symbol(self, address, slot):
+        def stop(registers):
+            for value in registers:
+                text = self._symbol_text(value)
+                if text:
+                    return text
+            return None
+        entry = self.process.ptr(self.process.ptr(address) + slot * 8)
+        return self._emulator().run(entry, address, stop)
+
+    def _klass_name_slot(self):
+        """The vtable slot whose code yields the Klass name, proven on loaded classes."""
+        if self._name_slot is None:
+            known = [c for c in self.classes if not c.name.startswith("[")][:3]
+            order = list(_NAME_SLOT_HINTS) + [s for s in range(_NAME_SLOT_LIMIT) if s not in _NAME_SLOT_HINTS]
+            for slot in order:
+                if all(self._first_symbol(c.address, slot) == c.name.replace(".", "/") for c in known):
+                    self._name_slot = slot
+                    break
+            else:
+                raise ValueError("no Klass vtable slot yields the class name")
+        return self._name_slot
+
+    def klass_name(self, address):
+        """Internal name of any instance Klass, bootstrap (JDK) ones included.
+
+        The protector hides Klass::_name; the JVM's own code decodes it, so it is
+        run in the emulator until the name Symbol reaches a register.
+        """
+        loaded = self.by_address.get(address)
+        if loaded:
+            return loaded.name.replace(".", "/")
+        if address not in self._names:
+            self._names[address] = self._first_symbol(address, self._klass_name_slot())
+        return self._names[address]
+
+    def _loaded(self, address):
+        return self.by_address.get(address) or LoadedClass(address, self.klass_name(address) or f"<Klass {address:#x}>")
+
     def _emulator(self):
         # Fresh page cache per call: heap and metadata change between reads.
-        emulator = _Emulator(_Memory(self.process))
+        emulator = _Emulator(_Memory(self.process), self._checkpoints)
         emulator.teb = self._teb
         return _TebKeeper(self, emulator)
 
@@ -352,7 +443,7 @@ class JavaRuntime:
             parent = self.process.ptr(klass.address + 0xc0)
             if not parent:
                 break
-            klass = self.by_address.get(parent, LoadedClass(parent, f"<Klass {parent:#x}>"))
+            klass = self._loaded(parent)
         raise LookupError(f"field {name!r} was not found")
 
     def read_static(self, class_name, name, descriptor=None):
@@ -369,7 +460,7 @@ class JavaRuntime:
             raise ValueError("cannot read a field of null")
         if self.process.u32(obj.address + 8) << 3 != obj.klass:
             raise ValueError("object header changed, obtain a fresh reference")
-        klass = self.by_address.get(obj.klass, LoadedClass(obj.klass, f"<Klass {obj.klass:#x}>"))
+        klass = self._loaded(obj.klass)
         field = self._field(klass, name, descriptor, False)
         return self._value(obj.address + field.offset, field.descriptor)
 

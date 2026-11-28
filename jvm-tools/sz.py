@@ -1,6 +1,7 @@
 """sz: command-line front end for sza. Run `sz -h` or see README.md."""
 import argparse
 import code
+import fnmatch
 import json
 import os
 import re
@@ -201,18 +202,110 @@ def cmd_verify_methods(p, a):
         sys.exit(1)
 
 
+def class_names(rt, patterns, everything=False):
+    """Loaded class names (a/b/C) for exact names and glob patterns like org/lwjgl/*."""
+    loaded = [c.name.replace(".", "/") for c in rt.classes if not c.name.startswith("[")]
+    if everything:
+        return loaded
+    names = []
+    for pattern in patterns:
+        pattern = pattern.replace(".", "/")
+        if any(ch in pattern for ch in "*?["):
+            matched = fnmatch.filter(loaded, pattern)
+            if not matched:
+                raise LookupError(f"no loaded class matches {pattern!r}")
+            names.extend(matched)
+        else:
+            names.append(pattern)
+    return list(dict.fromkeys(names))
+
+
 def cmd_class_dump(p, a):
     rt = JavaRuntime(p)
+    if not a.classes and not a.all:
+        raise ValueError("give class names or patterns, or --all")
+    names = class_names(rt, a.classes, a.all)
     output = Path(a.output).resolve()
-    names = list(dict.fromkeys(name.replace(".", "/") for name in a.classes))
-    # Write to a temp file first so a failed class leaves no half-written jar.
-    with tempfile.TemporaryDirectory(dir=output.parent) as temp:
-        candidate = Path(temp) / output.name
-        with ZipFile(candidate, "w", ZIP_DEFLATED) as archive:
-            for name in names:
-                archive.writestr(f"{name}.class", dump_live_class(rt, name))
-        candidate.replace(output)
-    print(f"Wrote {len(names)} classes to {output}")
+    to_jar = output.suffix.lower() == ".jar"
+    failed = {}
+    written = 0
+
+    def each_class():
+        nonlocal written
+        for index, name in enumerate(names, 1):
+            if len(names) > 50 and (index % 50 == 0 or index == len(names)):
+                print(f"\r  {index}/{len(names)}", end="", file=sys.stderr, flush=True)
+            try:
+                data = dump_live_class(rt, name)
+            except Exception as error:  # one class must not stop a bulk dump
+                failed[name] = f"{type(error).__name__}: {error}"
+                continue
+            written += 1
+            yield name, data
+        if len(names) > 50:
+            print(file=sys.stderr)
+
+    if to_jar:
+        # Write to a temp file first so a crash leaves no half-written jar.
+        with tempfile.TemporaryDirectory(dir=output.parent) as temp:
+            candidate = Path(temp) / output.name
+            with ZipFile(candidate, "w", ZIP_DEFLATED) as archive:
+                for name, data in each_class():
+                    archive.writestr(f"{name}.class", data)
+            candidate.replace(output)
+    else:
+        for name, data in each_class():
+            target = output / f"{name}.class"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+    print(f"wrote {written} classes to {output}")
+    for name, error in sorted(failed.items())[:20]:
+        print(f"  failed {name}: {error}", file=sys.stderr)
+    if failed:
+        print(f"{len(failed)} classes failed", file=sys.stderr)
+        sys.exit(1)
+
+
+_CLASS_FLAGS = ((0x0001, "public"), (0x0010, "final"), (0x0200, "interface"), (0x0400, "abstract"),
+                (0x1000, "synthetic"), (0x2000, "annotation"), (0x4000, "enum"))
+
+
+def cmd_class(p, a):
+    rt = JavaRuntime(p)
+    klass = klass_arg(rt, p, a.klass)
+    address = klass.address
+    flags = p.u16(address + 0x90) & 0xf631
+    minor, major = p.unpack(address + 0x120, "<HH")
+    chain = [k.name.replace(".", "/") for k in klass_chain(rt, klass)]
+    interfaces = []
+    table = p.ptr(address + 0x118)
+    if table:
+        for index in range(p.u32(table)):
+            pointer = p.ptr(table + 8 + index * 8)
+            interfaces.append(_klass_name(rt, pointer) or f"<Klass {pointer:#x}>")
+    fields = rt.declared_fields(klass)
+    methods = rt.declared_methods(klass, include_code=False)
+    info = dict(
+        name=chain[0], klass=hex(address), flags=flags,
+        modifiers=[word for bit, word in _CLASS_FLAGS if flags & bit], version=f"{major}.{minor}",
+        superclasses=chain[1:], interfaces=interfaces,
+        fields=[dict(name=f.name, descriptor=f.descriptor, flags=f.flags, offset=f.offset, static=f.is_static)
+                for f in sorted(fields, key=lambda f: (not f.is_static, f.offset))],
+        methods=[dict(name=m.name, descriptor=m.descriptor, flags=m.flags) for m in methods])
+    if a.json:
+        print(json.dumps(info, indent=2))
+        return
+    print(f"{info['name']}  (Klass {address:#x})")
+    print(f"  modifiers   {' '.join(info['modifiers']) or '-'}  ({flags:#06x}), class file {info['version']}")
+    print(f"  extends     {' -> '.join(info['superclasses']) or '-'}")
+    print(f"  implements  {', '.join(interfaces) or '-'}  (with inherited)")
+    print(f"  fields      {len(fields)}")
+    for f in info["fields"]:
+        kind = "static" if f["static"] else "      "
+        print(f"    +{f['offset']:<#6x} {f['flags']:04x} {kind} {f['descriptor']:<28} {f['name']}")
+    print(f"  methods     {len(methods)}")
+    for m in info["methods"]:
+        print(f"    {m['flags']:04x}  {m['name']}{m['descriptor']}")
 
 
 def cmd_ps(a):
@@ -496,9 +589,13 @@ def main():
     s.add_argument("addr", help="object address expression")
     s.add_argument("path", nargs="?", help="follow field.inner.inner first")
     s.add_argument("--count", type=num, default=32, help="array elements to show")
-    s = add("class-dump", cmd_class_dump, "class files rebuilt from live metadata, to a JAR")
-    s.add_argument("output")
-    s.add_argument("classes", nargs="+")
+    s = add("class", cmd_class, "one class: modifiers, superclasses, interfaces, fields, methods")
+    s.add_argument("klass", help="class name (a/b/C or a.b.C) or Klass address")
+    s.add_argument("--json", action="store_true", help="machine-readable output")
+    s = add("class-dump", cmd_class_dump, "class files rebuilt from live metadata")
+    s.add_argument("output", help="out.jar, or a directory for loose .class files")
+    s.add_argument("classes", nargs="*", help="names or glob patterns, e.g. org/lwjgl/*")
+    s.add_argument("--all", action="store_true", help="every class of the system loader")
     s = add("verify-methods", cmd_verify_methods,
             "compare a methods.txt dump (native probe or --live) with final.jar")
     s.add_argument("dump", nargs="?", help="class<TAB>name<TAB>descriptor<TAB>flags lines")
