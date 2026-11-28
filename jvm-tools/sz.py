@@ -591,7 +591,11 @@ def main():
         return cmd_verify_methods(None, a)
     try:
         with Process(a.proc) as p:
-            a.fn(p, a)
+            if a.fn in (cmd_watch, cmd_repl):  # these must see memory change
+                a.fn(p, a)
+            else:
+                with p.snapshot():
+                    a.fn(p, a)
     except (LookupError, ValueError, OSError, jvm_layout.LayoutError) as e:
         sys.exit(f"sz: {e}")
 

@@ -95,6 +95,7 @@ def main():
 
     project_root = Path(__file__).resolve().parents[2]
     sys.path.insert(0, str(project_root / "class-repairing"))
+    from szdeob import config
     from szdeob.encoder import encode_class_records
     from szdeob.tables import load
 
@@ -202,7 +203,10 @@ def main():
         if checks:
             int_check = checks.pop()
     records = encode_class_records(
-        ordinary_class, load(), bytecode_patches=patch, bytecode_edits=bytecode_edits
+        ordinary_class,
+        # Without an installed client (CI), encode for the build the decoder constants target.
+        load() if config.JVM_DLL.is_file() else load(jvm_sha=config.SUPPORTED_JVM_SHA256),
+        bytecode_patches=patch, bytecode_edits=bytecode_edits
     )
     internal_name = next(record[0] for record in records if record[0] == _class_name(ordinary_class))
     binary_name = internal_name.replace("/", ".")

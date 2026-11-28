@@ -1,5 +1,6 @@
 """Read-only view of a running process: modules, regions, memory, symbols."""
 import bisect
+from contextlib import contextmanager
 import ctypes as C
 import os
 import re
@@ -105,6 +106,7 @@ class Process:
         self._modules = None
         self._pe = {}
         self._syms = {}
+        self._pages = None  # page -> bytes or None (unreadable) while in snapshot()
 
     def close(self):
         if self.h:
@@ -128,8 +130,44 @@ class Process:
         return buf.value if ok else ""
 
     # ---- memory -----------------------------------------------------------
+    @contextmanager
+    def snapshot(self):
+        """Serve reads smaller than a page from a per-snapshot page cache.
+
+        For commands that walk many small structures; the cached memory does
+        not change until the snapshot ends, so live watchers must not use it.
+        """
+        outer, self._pages = self._pages, ({} if self._pages is None else self._pages)
+        try:
+            yield self
+        finally:
+            self._pages = outer
+
+    def _page(self, page):
+        if page not in self._pages:
+            try:
+                self._pages[page] = self._read_direct(page, PAGE)
+            except MemError:
+                self._pages[page] = None
+        return self._pages[page]
+
     def read(self, addr, size):
         """Exact read; raises MemError if any byte is unreadable."""
+        if self._pages is None or size >= PAGE:
+            return self._read_direct(addr, size)
+        start = addr - addr % PAGE
+        first = self._page(start)
+        offset = addr - start
+        if offset + size <= PAGE:
+            if first is None:
+                raise MemError(addr, size, 299)  # ERROR_PARTIAL_COPY, as ReadProcessMemory reports
+            return first[offset:offset + size]
+        second = self._page(start + PAGE)
+        if first is None or second is None:
+            raise MemError(addr, size, 299)
+        return (first + second)[offset:offset + size]
+
+    def _read_direct(self, addr, size):
         buf = C.create_string_buffer(size)
         n = C.c_size_t()
         if not w.k32.ReadProcessMemory(self.h, addr, buf, size, C.byref(n)) \
