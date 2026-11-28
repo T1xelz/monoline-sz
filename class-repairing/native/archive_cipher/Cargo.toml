@@ -1,0 +1,15 @@
+[package]
+name = "archive_cipher"
+version = "0.1.0"
+edition = "2021"
+description = "Record cipher of the STALZONE class archive (C ABI, loaded by szdeob.decoder through ctypes)"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "unwind"  # a panic in restore_record becomes a fallback to Python, not a crash
