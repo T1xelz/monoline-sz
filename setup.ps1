@@ -221,6 +221,9 @@ Add-Step 'remapper: Gradle build' { $false } {
         Pop-Location
     }
 }
+Add-Step 'gui: Rust build' { $false } {
+    Invoke-Logged 'gui' 'cargo' @('build', '--release', '--manifest-path', (Join-Path $root 'gui\Cargo.toml'))
+} $true ($(if ($rustSkip) { 'no cargo' } else { '' }))
 $nativeSkip = ''
 if ($SkipNative) {
     $nativeSkip = '-SkipNative'

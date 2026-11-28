@@ -1,0 +1,9 @@
+[package]
+name = "sz-gui"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "default_fonts", "accesskit"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"

@@ -220,21 +220,17 @@ def class_names(rt, patterns, everything=False):
     return list(dict.fromkeys(names))
 
 
-def cmd_class_dump(p, a):
-    rt = JavaRuntime(p)
-    if not a.classes and not a.all:
-        raise ValueError("give class names or patterns, or --all")
-    names = class_names(rt, a.classes, a.all)
-    output = Path(a.output).resolve()
-    to_jar = output.suffix.lower() == ".jar"
+def dump_classes(rt, names, output, progress=None):
+    """Write live class files to a .jar (atomically) or a directory; return (written, failed)."""
+    output = Path(output).resolve()
     failed = {}
     written = 0
 
     def each_class():
         nonlocal written
         for index, name in enumerate(names, 1):
-            if len(names) > 50 and (index % 50 == 0 or index == len(names)):
-                print(f"\r  {index}/{len(names)}", end="", file=sys.stderr, flush=True)
+            if progress:
+                progress(index, len(names))
             try:
                 data = dump_live_class(rt, name)
             except Exception as error:  # one class must not stop a bulk dump
@@ -242,10 +238,9 @@ def cmd_class_dump(p, a):
                 continue
             written += 1
             yield name, data
-        if len(names) > 50:
-            print(file=sys.stderr)
 
-    if to_jar:
+    if output.suffix.lower() == ".jar":
+        output.parent.mkdir(parents=True, exist_ok=True)
         # Write to a temp file first so a crash leaves no half-written jar.
         with tempfile.TemporaryDirectory(dir=output.parent) as temp:
             candidate = Path(temp) / output.name
@@ -258,7 +253,21 @@ def cmd_class_dump(p, a):
             target = output / f"{name}.class"
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
-    print(f"wrote {written} classes to {output}")
+    return written, failed
+
+
+def cmd_class_dump(p, a):
+    rt = JavaRuntime(p)
+    if not a.classes and not a.all:
+        raise ValueError("give class names or patterns, or --all")
+    names = class_names(rt, a.classes, a.all)
+
+    def progress(index, total):
+        if total > 50 and (index % 50 == 0 or index == total):
+            print(f"\r  {index}/{total}", end="" if index < total else "\n", file=sys.stderr, flush=True)
+
+    written, failed = dump_classes(rt, names, a.output, progress)
+    print(f"wrote {written} classes to {Path(a.output).resolve()}")
     for name, error in sorted(failed.items())[:20]:
         print(f"  failed {name}: {error}", file=sys.stderr)
     if failed:
@@ -266,13 +275,62 @@ def cmd_class_dump(p, a):
         sys.exit(1)
 
 
+def cmd_serve(p, a):
+    """JSON lines on stdin/stdout for the GUI: one live JavaRuntime for every request.
+
+    Request  {"id": 1, "op": "classes" | "class" | "dump" | "refresh", ...}
+    Answer   {"id": 1, "ok": true, "result": ...}  or  {"id": 1, "ok": false, "error": "..."}
+    A dump also sends {"id": 1, "progress": [done, total]} lines.
+    """
+    def send(message):
+        sys.stdout.write(json.dumps(message) + "\n")
+        sys.stdout.flush()
+
+    def runtime():
+        with p.snapshot():
+            return JavaRuntime(p)
+
+    rt = runtime()
+    send({"ready": True, "pid": p.pid, "classes": len(rt.classes)})
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        request = {}
+        try:
+            request = json.loads(line)
+            op = request.get("op")
+            with p.snapshot():  # memory changes between requests, not within one
+                if op == "classes":
+                    result = [dict(name=c.name.replace(".", "/"), klass=hex(c.address)) for c in rt.classes]
+                elif op == "class":
+                    result = class_info(rt, p, klass_arg(rt, p, request["name"]))
+                elif op == "dump":
+                    names = class_names(rt, request.get("names", []), request.get("all", False))
+                    last = [0]
+
+                    def progress(index, total):
+                        if index == total or index - last[0] >= 50:
+                            last[0] = index
+                            send({"id": request.get("id"), "progress": [index, total]})
+
+                    written, failed = dump_classes(rt, names, request["output"], progress)
+                    result = dict(written=written, failed=failed, output=str(Path(request["output"]).resolve()))
+                elif op == "refresh":
+                    rt = runtime()
+                    result = dict(classes=len(rt.classes))
+                else:
+                    raise ValueError(f"unknown op {op!r}")
+            send({"id": request.get("id"), "ok": True, "result": result})
+        except Exception as error:  # report and keep serving
+            send({"id": request.get("id"), "ok": False, "error": f"{type(error).__name__}: {error}"})
+
+
 _CLASS_FLAGS = ((0x0001, "public"), (0x0010, "final"), (0x0200, "interface"), (0x0400, "abstract"),
                 (0x1000, "synthetic"), (0x2000, "annotation"), (0x4000, "enum"))
 
 
-def cmd_class(p, a):
-    rt = JavaRuntime(p)
-    klass = klass_arg(rt, p, a.klass)
+def class_info(rt, p, klass):
+    """Everything `sz class` shows, as plain data (also the serve protocol's answer)."""
     address = klass.address
     flags = p.u16(address + 0x90) & 0xf631
     minor, major = p.unpack(address + 0x120, "<HH")
@@ -285,13 +343,19 @@ def cmd_class(p, a):
             interfaces.append(_klass_name(rt, pointer) or f"<Klass {pointer:#x}>")
     fields = rt.declared_fields(klass)
     methods = rt.declared_methods(klass, include_code=False)
-    info = dict(
+    return dict(
         name=chain[0], klass=hex(address), flags=flags,
         modifiers=[word for bit, word in _CLASS_FLAGS if flags & bit], version=f"{major}.{minor}",
         superclasses=chain[1:], interfaces=interfaces,
         fields=[dict(name=f.name, descriptor=f.descriptor, flags=f.flags, offset=f.offset, static=f.is_static)
                 for f in sorted(fields, key=lambda f: (not f.is_static, f.offset))],
         methods=[dict(name=m.name, descriptor=m.descriptor, flags=m.flags) for m in methods])
+
+
+def cmd_class(p, a):
+    rt = JavaRuntime(p)
+    info = class_info(rt, p, klass_arg(rt, p, a.klass))
+    address, flags, interfaces = int(info["klass"], 16), info["flags"], info["interfaces"]
     if a.json:
         print(json.dumps(info, indent=2))
         return
@@ -299,11 +363,11 @@ def cmd_class(p, a):
     print(f"  modifiers   {' '.join(info['modifiers']) or '-'}  ({flags:#06x}), class file {info['version']}")
     print(f"  extends     {' -> '.join(info['superclasses']) or '-'}")
     print(f"  implements  {', '.join(interfaces) or '-'}  (with inherited)")
-    print(f"  fields      {len(fields)}")
+    print(f"  fields      {len(info['fields'])}")
     for f in info["fields"]:
         kind = "static" if f["static"] else "      "
         print(f"    +{f['offset']:<#6x} {f['flags']:04x} {kind} {f['descriptor']:<28} {f['name']}")
-    print(f"  methods     {len(methods)}")
+    print(f"  methods     {len(info['methods'])}")
     for m in info["methods"]:
         print(f"    {m['flags']:04x}  {m['name']}{m['descriptor']}")
 
@@ -592,6 +656,7 @@ def main():
     s = add("class", cmd_class, "one class: modifiers, superclasses, interfaces, fields, methods")
     s.add_argument("klass", help="class name (a/b/C or a.b.C) or Klass address")
     s.add_argument("--json", action="store_true", help="machine-readable output")
+    s = add("serve", cmd_serve, "JSON lines on stdin/stdout for the GUI (one live runtime)")
     s = add("class-dump", cmd_class_dump, "class files rebuilt from live metadata")
     s.add_argument("output", help="out.jar, or a directory for loose .class files")
     s.add_argument("classes", nargs="*", help="names or glob patterns, e.g. org/lwjgl/*")
@@ -688,7 +753,7 @@ def main():
         return cmd_verify_methods(None, a)
     try:
         with Process(a.proc) as p:
-            if a.fn in (cmd_watch, cmd_repl):  # these must see memory change
+            if a.fn in (cmd_watch, cmd_repl, cmd_serve):  # these must see memory change
                 a.fn(p, a)
             else:
                 with p.snapshot():

@@ -100,5 +100,39 @@ class FieldOffsetHighTests(unittest.TestCase):
             self.run_high(rows, 0x4008)
 
 
+class ServeTests(unittest.TestCase):
+    def test_requests_and_errors(self):
+        import io
+        import json
+        from contextlib import contextmanager, redirect_stdout
+        from unittest.mock import patch
+
+        class FakeProcess:
+            pid = 42
+
+            @contextmanager
+            def snapshot(self):
+                yield self
+
+        runtime = SimpleNamespace(classes=[SimpleNamespace(name="a.B", address=0x10)])
+        requests = "".join(json.dumps(request) + "\n" for request in [
+            {"id": 1, "op": "classes"},
+            {"id": 2, "op": "class", "name": "a/B"},
+            {"id": 3, "op": "nope"},
+        ])
+        out = io.StringIO()
+        with patch.object(sz, "JavaRuntime", lambda p: runtime), \
+                patch.object(sz, "klass_arg", lambda rt, p, name: name), \
+                patch.object(sz, "class_info", lambda rt, p, klass: {"name": klass}), \
+                patch("sys.stdin", io.StringIO(requests)), redirect_stdout(out):
+            sz.cmd_serve(FakeProcess(), SimpleNamespace())
+        answers = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual(answers[0], {"ready": True, "pid": 42, "classes": 1})
+        self.assertEqual(answers[1], {"id": 1, "ok": True, "result": [{"name": "a/B", "klass": "0x10"}]})
+        self.assertEqual(answers[2], {"id": 2, "ok": True, "result": {"name": "a/B"}})
+        self.assertFalse(answers[3]["ok"])
+        self.assertIn("unknown op", answers[3]["error"])
+
+
 if __name__ == "__main__":
     unittest.main()
