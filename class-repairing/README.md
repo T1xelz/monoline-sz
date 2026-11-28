@@ -70,7 +70,7 @@ python -m szdeob build
 | 03 | `structure` | проверки | разбор, имена, modified UTF-8, циклы наследования, ASM `BasicVerifier`, `javap -c -p` для базы и вариантов; при отказе сборка падает со списком |
 | 04 | `transform` | `04-transformed.jar` | narumi: `StringDatInlineTransformer` (`strings.dat` → `ldc`), `UniversalFlowTransformer`, затем `NopCleanTransformer` и `EmptyTryCatchTransformer` |
 | 05 | `cleanup` | `05-cleanup.jar` | необязательная (`SZDEOB_CLEANUP=1`): NumberStrategy, FieldAccessor, UniversalNumber, DeadStrategy |
-| 06 | `verify` | `out/final.jar`, `variants/<n>/final.jar` | проверки 03 на итоговых jar; не осталось чтений `strings.dat` с константным индексом; Procyon на `config.PROCYON_CLASSES`; загрузка и верификация каждого класса в HotSpot (допустимы только ссылки на серверные классы); сравнение с прошлой сборкой (`SZDEOB_PREVIOUS`) |
+| 06 | `verify` | `out/final.jar`, `variants/<n>/final.jar` | проверки 03 на итоговых jar; не осталось чтений `strings.dat` с константным индексом; Procyon на трёх самых больших классах (`config.PROCYON_SAMPLE`; без `recaf.jar` пропускается); загрузка и верификация каждого класса в HotSpot (допустимы только ссылки на серверные классы); сравнение с прошлой сборкой (`SZDEOB_PREVIOUS`) |
 
 Варианты проходят 04–06 отдельно, базовый jar подключается как библиотека.
 Отчёты — `out/reports/<стадия>.json` и `summary.json` (сколько классов вошло,

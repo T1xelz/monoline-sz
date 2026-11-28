@@ -47,9 +47,10 @@ VARIANT_COUNT = 10
 # Optional cleanup transformers (s07). UniversalFlow is always applied in s06.
 CLEANUP = os.environ.get("SZDEOB_CLEANUP", "0") == "1"
 
-# Procyon (bundled in Recaf) for the s08 decompiler smoke test; skipped when absent.
+# Procyon (bundled in Recaf) for the s06 decompiler smoke test; skipped when absent.
 PROCYON = _path("SZDEOB_PROCYON", Path(os.environ.get("APPDATA", "")) / "Recaf" / "recaf.jar")
-PROCYON_CLASSES = ("1991819706",)
+# How many of the largest final classes it decompiles (names change with every client build).
+PROCYON_SAMPLE = 3
 
 # Previous build used by s08 for the comparison report.
 PREVIOUS_FINAL = _path("SZDEOB_PREVIOUS", ROOT / "local" / "previous-final.jar")

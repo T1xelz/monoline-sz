@@ -19,7 +19,13 @@ def plan(ctx):
     if config.PREVIOUS_FINAL.is_file():
         inputs.append(config.PREVIOUS_FINAL)
     outputs = [ctx.out / "final.jar"] + [ctx.variant_jar(n, "final") for n in range(config.VARIANT_COUNT)]
-    return dict(inputs=inputs, outputs=outputs, params=dict(stem=stem, procyon=config.PROCYON_CLASSES))
+    return dict(inputs=inputs, outputs=outputs, params=dict(stem=stem, procyon=config.PROCYON_SAMPLE))
+
+
+def procyon_sample(classes, count):
+    """The `count` largest classes, by name without `.class`: the most code for the decompiler."""
+    largest = sorted(classes, key=lambda name: (-len(classes[name]), name))[:count]
+    return [name[:-len(".class")] for name in largest]
 
 
 def _declarations(data):
@@ -130,8 +136,7 @@ def run(ctx):
             problems[f"{label}:string_table_reads"] = [f"{n}: {c}" for n, (c, _) in sorted(reads.items()) if c]
     cached = sum(hits for _, hits in outcomes)
 
-    present = [name for name in config.PROCYON_CLASSES if name + ".class" in classes]
-    procyon = java_tools.procyon(source, present) if present else None
+    procyon = java_tools.procyon(source, procyon_sample(classes, config.PROCYON_SAMPLE))
     if procyon:
         for name, error in procyon.items():
             if error:
