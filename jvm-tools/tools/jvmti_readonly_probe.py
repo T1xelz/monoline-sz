@@ -25,6 +25,16 @@ def in_ranges(value, ranges):
     return any(lo <= value < hi for lo, hi in ranges)
 
 
+def direct_xrefs(data, base, targets):
+    """Candidate rel32 call/jump sites; callers must check instruction boundaries."""
+    for match in re.finditer(rb"(?=([\xe8\xe9].{4}))", data, re.S):
+        raw = match.group(1)
+        at = base + match.start()
+        target = at + 5 + int.from_bytes(raw[1:], "little", signed=True)
+        if target in targets:
+            yield dict(address=at, target=target, kind="call" if raw[0] == 0xe8 else "jump")
+
+
 def table_candidates(data, base, executable):
     words = memoryview(data[:len(data) - len(data) % 8]).cast("Q")
     result = []
@@ -58,7 +68,7 @@ def strings(data, base):
     return found
 
 
-def probe(pid):
+def probe(pid, follow=()):
     with Process(pid) as process:
         module = process.module("jvm")
         if module is None:
@@ -95,6 +105,35 @@ def probe(pid):
                         position = data.find(pack("<I", version), position + 1)
             if "x" not in section.prot and section.name not in (".pdata", ".rsrc", ".reloc"):
                 report["table_candidates"].extend(table_candidates(data, address, code))
+        if follow:
+            targets = {module.base + int(rva, 0) for rva in follow}
+            decoder = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
+            report["follow_functions"] = []
+            report["direct_xrefs"] = []
+            for target in sorted(targets):
+                bounds = pe.func_bounds(target)
+                body = process.read(target, bounds[1] - target if bounds else 128)
+                instructions = []
+                for instruction in decoder.disasm(body, target):
+                    if bounds is None and instruction.mnemonic == "int3":
+                        break
+                    instructions.append(dict(address=hex(instruction.address), mnemonic=instruction.mnemonic,
+                                             operands=instruction.op_str))
+                report["follow_functions"].append(dict(address=hex(target),
+                    function=[hex(x) for x in bounds] if bounds else None,
+                    instructions=instructions))
+            for section, address, data in blobs:
+                if "x" not in section.prot:
+                    continue
+                for ref in direct_xrefs(data, address, targets):
+                    bounds = pe.func_bounds(ref["address"])
+                    on_boundary = None
+                    if bounds and bounds[1] - bounds[0] <= 0x20000:
+                        body = process.read(bounds[0], ref["address"] + 5 - bounds[0])
+                        on_boundary = any(i.address == ref["address"] for i in decoder.disasm(body, bounds[0]))
+                    report["direct_xrefs"].append(dict(address=hex(ref["address"]), target=hex(ref["target"]),
+                        kind=ref["kind"], instruction_boundary=on_boundary,
+                        function=[hex(x) for x in bounds] if bounds else None))
         anchors = {int(item["address"], 16): item["text"] for item in report["strings"]
                    if item["text"] in ("TraceRedefineClasses", "RedefineClasses_lock", "RedefineClasses",
                                         "appendToClassPathForInstrumentation", "classRedefinedCount",
@@ -187,6 +226,8 @@ def self_test():
     assert not table_candidates(bytes(155 * 8), 0x200000, [(base, base + 0x10000)])
     assert strings(b"prefix\0RedefineClasses\0", base)[0]["text"] == "RedefineClasses"
     assert strings("InstrumentationImpl".encode("utf-16-le"), base)[0]["encoding"] == "utf16"
+    calls = list(direct_xrefs(b"\xe8\x00\x00\x00\x00\xe9\xfb\xff\xff\xff", base, {base + 5}))
+    assert [(r["address"], r["kind"]) for r in calls] == [(base, "call"), (base + 5, "jump")]
 
 
 if __name__ == "__main__":
@@ -194,6 +235,7 @@ if __name__ == "__main__":
     parser.add_argument("--pid", type=int)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--follow-rva", action="append", default=[], help="read function and rel32 caller sites (hex RVA)")
     args = parser.parse_args()
     if args.self_test:
         self_test()
@@ -201,7 +243,7 @@ if __name__ == "__main__":
     else:
         if args.pid is None or args.out is None:
             parser.error("--pid and --out are required")
-        result = probe(args.pid)
+        result = probe(args.pid, args.follow_rva)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(dict(output=str(args.out), strings=len(result["strings"]),

@@ -44,7 +44,9 @@ def check(dll, output):
     assert log.count("CONTROL value=10 caller=11") == 3, log
     assert "CONTROL invalid-class=rejected" in log, log
     assert "CONTROL value=20 caller=21" in log, log
-    assert "HotSwapControl::caller" in log and "made not entrant" in log, log
+    caller_lines = [line for line in log.splitlines() if "HotSwapControl::caller" in line]
+    assert any("made not entrant" in line for line in caller_lines), log
+    assert any("made not entrant" not in line for line in caller_lines), log
     report = dict(result="passed", created_utc=datetime.now(timezone.utc).isoformat(), command=list(map(str, command)),
                   java_version=run([_tool("java"), "-version"]),
                   dll_sha256=hashlib.sha256(dll.read_bytes()).hexdigest(),

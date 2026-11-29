@@ -23,6 +23,7 @@ Push-Location jvm-tools
 Pop-Location
 .\jvm-tools\.venv\Scripts\python.exe jvm-tools/tools/jvmti_readonly_probe.py --self-test
 .\jvm-tools\.venv\Scripts\python.exe jvm-tools/tools/jvmti_readonly_probe.py --pid 17900 --out jvm-tools/out/jvmti-readonly-17900.json
+.\jvm-tools\.venv\Scripts\python.exe jvm-tools/tools/jvmti_readonly_probe.py --pid 17900 --follow-rva 0x1363b00 --follow-rva 0x1363c90 --follow-rva 0x1362890 --out jvm-tools/out/jvmti-readonly-follow-17900.json
 ```
 
 Первый инструмент находит JavaVM по инвариантам и исполняет GetEnv в локальном
@@ -80,6 +81,25 @@ OpenJDK 9 проверяет JVMTI перед JNI:
 | RedefineClasses_lock | `0x3d96f98` | Инициализация, store `0x21b4aa9`; других RIP-relative ссылок не найдено |
 | JvmtiThreadState_lock | `0x3d96da0` | Инициализация и lock/unlock в `0x1363b00..0x1363be1` |
 
+Уточнение: функция `0x1363b00` соответствует `ciEnv::cache_jvmti_state()`, а не
+созданию JVMTI environment. Она записывает ноль сразу в четыре capability-флага
+по `ciEnv+0x9c`; следующий вызов `0x1363c90` заполняет четыре DTrace-флага
+по `+0xa0..0xa3`. Оба прямых caller находятся в путях компиляции. Сопоставление
+с [ciEnv.cpp OpenJDK 9](https://raw.githubusercontent.com/openjdk/jdk9u/master/hotspot/src/share/vm/ci/ciEnv.cpp)
+объясняет сохранившуюся блокировку: это поддержка компилятора с выключенными
+JVMTI capabilities, не обнаруженная фабрика environment.
+Повторный read-only прогон 2026-11-29 подтвердил два `call` с проверенными
+границами инструкций; запись нуля находится по RVA `0x1363b72`.
+
+Дополнительная проверка через WhiteBox: записи `addToBootstrapClassLoaderSearch0`
+и `addToSystemClassLoaderSearch0` указывают на одно тело
+`0x27f03d0..0x27f04e3`. В нём остались проверки JNIEnv, переходы состояния и
+cleanup; строковый аргумент не используется, вызова фабрики JVMTI нет.
+В исходном WhiteBox содержимое этих операций находится под `#if INCLUDE_JVMTI`.
+Вместе с GetEnv и обнулением capability-флагов это усиливает гипотезу об
+отключённой при сборке поддержке JVMTI. Это сопоставление кода, не известная
+конфигурация сборки и не доказательство отсутствия любых частных механизмов.
+
 Таблица имён VM operations — `0x3c4e880`; RedefineClasses — элемент 36.
 Единственный буквальный getter `mov eax,36; ret` — `0xd722e0`, ссылки:
 `0x31f6d40`, `0x320acb0`, `0x349bbe0`. Окружение похоже на структуры компилятора;
@@ -109,11 +129,52 @@ class-bytes на E629-парсере этой JVM не подтверждена.
 Получено: реальная замена `10 → 20 → 10`, невалидный класс отклонён без изменения
 поведения, прогретый caller обновляется; в логе видна инвалидация compiled methods.
 Это подтверждает стенд, не доступность API в игре.
+Повторный прогон 2026-11-29 в 15:17 UTC прошёл; проверка лога теперь требует
+`made not entrant` именно для `HotSwapControl::caller`, а не для любого метода.
 
 ## Следующий предметный путь
 
-Продолжить от реально используемого JvmtiThreadState_lock: найти создание или
-регистрацию environment либо положительно идентифицировать VM-operation замены.
+В живой `.data` найдена запись `JNINativeMethod` WhiteBox `deoptimizeAll()V`:
+строка `0x3643555`, запись `0x3c51e00`, функция `0x27fafe0`.
+Рядом находятся `deoptimizeFrames(Z)I` и
+`deoptimizeMethod0(Ljava/lang/reflect/Executable;Z)I`. Это связь имени,
+JNI-сигнатуры и кода, а не одиночная строка.
+
+Wrapper вызывает helper `0x15e53d0`, затем строит стековую VM operation с
+vtable `0x334f7f0` и передаёт её в `0x27c50b0`. Слот 5 vtable возвращает 8:
+в фактической таблице имён это **Deoptimize**, не DeoptimizeAll. Слот 6
+возвращает 0, что согласуется с режимом `_safepoint` в
+[VM_Operation OpenJDK 9](https://raw.githubusercontent.com/openjdk/jdk9u/master/hotspot/src/share/vm/runtime/vm_operations.hpp).
+Сопоставление с
+[WhiteBox OpenJDK 9](https://raw.githubusercontent.com/openjdk/jdk9u/master/hotspot/src/share/vm/prims/whitebox.cpp)
+указывает на путь пометки compiled methods и выполнения деоптимизации.
+Режим дополнительно подтверждён слотами 10 и 11: safepoint=true,
+concurrent=false. `deoptimizeAll` затрагивает весь code cache и может вызвать
+паузу и последующую перекомпиляцию методов, а не только выбранного класса.
+
+Это ещё не проверенный вызов: JNI-wrapper проверяет tag `0xdeab/0xdeac`,
+делает переходы состояния потока `4 → 5 → 6` и возврат `6 → 7 → 4`,
+создаёт служебные scopes. Его нельзя вызывать как функцию `void()`.
+Проверка читает `env+0x90`, то есть `JavaThread+0x268` при найденном
+`env_offset=0x1d8`; несовпадение не является обычным кодом ошибки.
+В исследованном GetEnv snapshot один настоящий поток имел tag `0xdeab` и
+состояние 4. Это не заменяет проверку заново на вызывающем attached-потоке.
+Read-only отчёт: `out/deopt-probe-17900.json`; воспроизведение из `jvm-tools`:
+
+```powershell
+.\.venv\Scripts\python.exe -m sza.deopt_probe --self-test
+.\.venv\Scripts\python.exe -m sza.deopt_probe 17900 --output ../out/deopt-probe-17900.json
+```
+
+Прогон 2026-11-29 в 15:20 UTC на указанной JVM: ожидались связанная native
+запись и VM operation с распознаваемым type; получены 8 native entries и 2
+operation-vtables, включая цепочку `deoptimizeAll → Deoptimize`. Секции и код
+прочитаны строго; ошибка чтения прерывает прогон, а не превращается в «не найдено».
+
+Проверить альтернативный путь через WhiteBox и VM-operation деоптимизации.
+Нужно установить, что после изменения собственного метода обновляются обычные
+вызовы и прогретые вызывающие методы, затем проверить откат. Замена байтов
+одинаковой длины сама по себе не заменяет класс и не обновляет JIT-код.
 Для вызова понадобятся доказанные аргументы, состояние JavaThread, вход через
 VMThread/safepoint и проверка E629-входа на собственном классе. Строка, номер
 enum или исполняемый адрес сами по себе этого не обеспечивают.
@@ -126,6 +187,8 @@ enum или исполняемый адрес сами по себе этого 
   формы Invoke table и локальной эмуляции GetEnv.
 - `jvmti_readonly_probe.py --self-test`: прошёл, проверены форма JVMTI-таблицы,
   однобазовые номера функций, отрицательный пример, ASCII и UTF-16.
+- `deopt_probe.py --self-test`: native-row и operation-vtable, обрезанные
+  данные, неверные сигнатуры/getter и указатели вне исполняемых диапазонов.
 - Контрольный JVMTI-стенд: прошёл, MSVC 19.51.36260 / Temurin 17.0.21.1+2.
 - `cmake --build jvm-native/build --config Release --target sz_jvm_probe -j 4`:
   проба с исправленным ABI собрана.
