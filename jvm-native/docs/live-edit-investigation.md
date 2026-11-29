@@ -447,6 +447,28 @@ RedefineClasses» при текущей защите. Что осталось в
 flattening) надёжного live-вызова RedefineClasses нет; дальнейшее — это либо
 снятие VMP, либо смена цели.
 
+### VMPLift (VM-лифтер) к doit неприменим — doit не виртуализирован
+
+Проверен инструмент `VMPLift` (github.com/sexyiam/VMPLift): handler-walker/VIP-tracer
+для **распакованных VMProtect x64 3.8–3.10**, Unicorn, вход — PE + `--vmenter`,
+выход — lifted IR/C и closed-form для чистых handler'ов. Версия/архитектура
+совпадают, и это правильный инструмент для **виртуализированной** части клиента.
+
+Но решающая проверка по `vid-work` (`find_vmenter`, `vmenter_sites.npy`): в дампе
+3576 vmenter-стабов (VM `0x3f04000` — 138 входов, плюс кластеры `0x18b89xx` и др.),
+а **внутри `doit` `0x1fc7cf0`, idx7 `0x1fc7fa0`, хвоста-трамплина и
+`doit_prologue` `0xd76fa0` — 0 vmenter-стабов**. Значит `doit`/`doit_prologue`
+**не виртуализированы** — это mutated-native + control-flow flattening + MBA (как
+парсер), а не VM-байткод. VMPLift лифтит VM за стабами, поэтому к `doit` он не
+применяется и live-RedefineClasses им не разблокируется.
+
+Где VMPLift реально полезен: **VM `0x3f04000`** — это те самые виртуализированные
+чтения constant pool (17 констант) из `vid-work/SNAPSHOT.md`, т.е. ускорение
+декодера/энкодера классов, а не наш `doit`. Для `doit` нужен не VM-лифтер, а
+деофускатор нативного flattening+MBA (символическое исполнение, Triton/Salwan-
+подход — `vid-work` отметил его как ближайший), и он всё равно упрётся в
+требование валидного VM-состояния для прохода через диспетчер.
+
 ## Проверки этого этапа
 
 - `python -m unittest discover -s jvm-tools/tests`: 28/28, включая три теста
