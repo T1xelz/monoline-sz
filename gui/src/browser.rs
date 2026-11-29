@@ -17,6 +17,7 @@ pub enum Action {
     Statics,
     Preview { kind: &'static str, method: Option<(String, String)> },
     Object(String),
+    Help,
 }
 
 #[derive(Default)]
@@ -91,6 +92,9 @@ impl Browser {
                     }
                 });
                 ui.label(RichText::new("Код восстанавливается из текущей JVM. Java — результат декомпиляции.").weak());
+                if ui.link("О редактировании и применении изменений").clicked() {
+                    action = Some(Action::Help);
+                }
                 if !serve.preview_loading() {
                     let method = if kind == "bytecode" { self.method.as_ref() } else { None };
                     match serve.preview_for(kind, method.map(|m| m.0.as_str()), method.map(|m| m.1.as_str())) {

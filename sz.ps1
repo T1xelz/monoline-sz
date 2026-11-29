@@ -19,6 +19,7 @@ sz - STALZONE client tools
   Classes of the game -> jar
     sz build                  static: decode the installed client      -> class-repairing\out\final.jar
     sz build-runtime          runtime: dump the running game, clean it -> class-repairing\out-runtime\final.jar
+    sz encode <input> --out <jar>   ordinary .class, folder or JAR -> STALZONE E629 archive
     sz map                    find game classes in final.jar           -> remapper\out\global\mappings.*
     sz native                 build the in-process C++ library         -> jvm-native\build\Release
 
@@ -225,6 +226,11 @@ switch ($command) {
         Invoke-Native $repairPython (@('-m', 'szdeob', 'build') + $rest) $repair
     }
     'build-runtime' { Invoke-BuildRuntime $rest }
+    'encode' {
+        Assert-Setup $repairPython
+        $entry = "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module('szdeob', run_name='__main__')"
+        Invoke-Native $repairPython (@('-c', $entry, $repair, 'encode') + $rest) (Get-Location).Path
+    }
     'map' { Invoke-Map $rest }
     'native' {
         Invoke-Native 'cmake' @('-S', $native, '-B', (Join-Path $native 'build'), '-A', 'x64')

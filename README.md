@@ -57,6 +57,15 @@ Windows x64.
 
 Подробнее — [`gui/`](gui/README.md).
 
+Свои стандартные классы в формат STALZONE:
+
+```powershell
+.\sz.cmd encode "C:\work\compiled" --out ".\out\library-e629.jar"
+```
+
+[Пошаговая инструкция](class-repairing/docs/encoding.md#быстрый-старт) ·
+[Ограничения и состояние live-правок](class-repairing/docs/limitations.md).
+
 ## Что внутри
 
 | папка | что там |
@@ -67,7 +76,7 @@ Windows x64.
 | [`jvm-tools/`](jvm-tools/README.md) | чтение запущенной игры снаружи: процесс, память, классы JVM, поля, объекты; выгрузка классов в `.class` |
 | [`gui/`](gui/README.md) | окно на Rust (`egui` + `wgpu`) для всего перечисленного |
 
-`sz` — тонкая обёртка: `build` вызывает `class-repairing`, `map` — `remapper`,
+`sz` — тонкая обёртка: `build` и `encode` вызывают `class-repairing`, `map` — `remapper`,
 `native` — CMake `jvm-native`, остальные команды — `jvm-tools`. Подробности,
 настройки и проверки — в README каждой папки.
 

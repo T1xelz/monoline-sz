@@ -43,3 +43,4 @@ jobs:
           ./sz.cmd help
           ./sz.cmd status
           ./sz.cmd -h
+          ./sz.cmd encode -h

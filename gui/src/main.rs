@@ -54,6 +54,7 @@ enum Tab {
     Status,
     Build,
     Classes,
+    Help,
 }
 
 #[derive(Deserialize, Clone)]
@@ -186,6 +187,48 @@ impl App {
         if let Err(error) = open_folder(path) {
             self.notice = Some(error);
         }
+    }
+
+    fn open_document(&mut self, relative: &str) {
+        let path = self.root.join(relative);
+        if !path.is_file() {
+            self.notice = Some(format!("Документ не найден: {}", path.display()));
+            return;
+        }
+        if let Err(error) = Command::new("explorer.exe").arg(&path).creation_flags(runner::NO_WINDOW).spawn() {
+            self.notice = Some(format!("Не удалось открыть документ: {error}"));
+        }
+    }
+
+    fn help_tab(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.heading("Помощь");
+            ui.add_space(8.0);
+            ui.strong("Обычные классы в формат STALZONE");
+            ui.label("1. Подготовьте .class, папку class-файлов или обычный JAR. Для своих исходников выберите Java 9.");
+            ui.label("2. Из папки проекта выполните команду ниже, подставив свой путь.");
+            let command = r#".\sz.cmd encode "C:\work\compiled" --out ".\out\library-e629.jar"#;
+            ui.horizontal_wrapped(|ui| {
+                ui.monospace(command);
+                if ui.button("Копировать команду").clicked() {
+                    ui.ctx().copy_text(command.to_string());
+                }
+            });
+            ui.label("3. Дождитесь сообщения «wrote ... encrypted records». Результат появится в out.");
+            ui.label("4. Подключите архив через загрузчик — варианты описаны в инструкции.");
+            if ui.button("Открыть пошаговую инструкцию (.md)").clicked() {
+                self.open_document("class-repairing/docs/encoding.md");
+            }
+            ui.add_space(12.0);
+            ui.separator();
+            ui.strong("Что важно знать");
+            ui.label("Поддерживаются классы до Java 9 включительно. Не каждый сторонний JAR подходит для преобразования.");
+            ui.label("Конвертация создаёт архив. Она сама не подключает его к игре и не заменяет уже загруженный класс.");
+            ui.label("Вкладки «Байткод» и «Java» сейчас предназначены для просмотра. Применение правок на лету и откат пока не реализованы.");
+            if ui.button("Подробнее об ограничениях и live-правках (.md)").clicked() {
+                self.open_document("class-repairing/docs/limitations.md");
+            }
+        });
     }
 
     fn status_tab(&mut self, ui: &mut egui::Ui) {
@@ -433,6 +476,7 @@ impl App {
                     self.object_history = vec![address];
                     self.object_open = true;
                 }
+                browser::Action::Help => self.tab = Tab::Help,
             }
         }
         if let Some((names, all)) = dump {
@@ -536,6 +580,7 @@ impl eframe::App for App {
                 ui.selectable_value(&mut self.tab, Tab::Classes, "Классы игры");
                 ui.selectable_value(&mut self.tab, Tab::Status, "Состояние");
                 ui.selectable_value(&mut self.tab, Tab::Build, "Сборка и инструменты");
+                ui.selectable_value(&mut self.tab, Tab::Help, "Помощь");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if self.job_running() && ui.button(format!("Выполняется: {}", self.job_title)).clicked() {
                         self.tab = Tab::Build;
@@ -558,6 +603,7 @@ impl eframe::App for App {
             Tab::Status => self.status_tab(ui),
             Tab::Build => self.build_tab(ui),
             Tab::Classes => self.classes_tab(ui),
+            Tab::Help => self.help_tab(ui),
         });
         self.object_window(ui.ctx());
         // Child processes report on their own threads; keep the view current while any runs.
