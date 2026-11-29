@@ -22,7 +22,10 @@ import remapper.processor.Processor
  */
 class CameraRotationProcessor : Processor() {
     override val requires = setOf("Entity", "EntityPlayer", "ModelViewStack")
-    override val produces = setOf("LivingBase", "LivingBase.getPitch", "LivingBase.getYaw", "LivingBase.pitch", "LivingBase.yaw")
+    override val produces = setOf(
+        "LivingBase", "LivingBase.getPitch", "LivingBase.getYaw", "LivingBase.pitch", "LivingBase.yaw",
+        "LivingBase.getPrevPitch", "LivingBase.getPrevYaw", "LivingBase.prevPitch", "LivingBase.prevYaw",
+    )
 
     override fun run(ctx: MappingContext) {
         val stack = ctx.className("ModelViewStack")
@@ -58,7 +61,9 @@ class CameraRotationProcessor : Processor() {
             ctx.check(y.size == 2) { "$s: unexpected yaw interpolation" }
         }
         // Several renderers (world, first-person hand) apply the same rotation; they must agree.
-        ctx.unique("pitch/yaw getters used by view rotations", found.map { (_, p, y) -> p[1].name to y[1].name })
+        ctx.unique("previous/current pitch/yaw getters used by view rotations", found.map { (_, p, y) ->
+            listOf(p[0].name, p[1].name, y[0].name, y[1].name)
+        })
         val (site, pitchCalls, yawCalls) = found.first()
 
         fun register(key: String, call: MethodInsnNode) {
@@ -67,10 +72,12 @@ class CameraRotationProcessor : Processor() {
                 "$site: ${call.name}()F is declared in $declaring, not between EntityPlayer and Entity"
             }
             ctx.putClass("LivingBase", declaring!!, "declares the pitch/yaw getters used by the view rotation $site")
-            ctx.putMethod("LivingBase.get$key", "LivingBase", call.name, call.desc, "current ${key.lowercase()} interpolated by $site")
-            ctx.putFieldFromAccessors("LivingBase.${key.lowercase()}", "LivingBase.get$key", null, "returned by LivingBase.get$key")
+            ctx.putMethod("LivingBase.get$key", "LivingBase", call.name, call.desc, "$key input interpolated by $site")
+            ctx.putFieldFromAccessors("LivingBase.${key.replaceFirstChar { it.lowercaseChar() }}", "LivingBase.get$key", null, "returned by LivingBase.get$key")
         }
         register("Pitch", pitchCalls[1])
         register("Yaw", yawCalls[1])
+        register("PrevPitch", pitchCalls[0])
+        register("PrevYaw", yawCalls[0])
     }
 }

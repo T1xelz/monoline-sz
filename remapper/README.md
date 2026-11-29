@@ -110,8 +110,22 @@ set JAVA_HOME=<папка JDK 23, например из %USERPROFILE%\.gradle\jd
 5 Kotlin-тестов, 4670 C++-кейсов определения вариантов и 3200 векторов кодеков
 прошли; C++17/20 собраны, JSON/HPP совпали. Java-пример собран с `--release 17`
 и прошёл автономные проверки вместе с загрузкой нового JSON. Последний лог
-маппинга: `out/global/bones-map.log` (генерируемый, в Git не входит).
+маппинга: `out/global/entity-state-map.log` (генерируемый, в Git не входит).
 Совпадение координат с экраном живого клиента пока не проверялось.
+
+## Видимость, отряды, фракции и предыдущие позиции
+
+`EntityVisibilityProcessor` добавляет штатные `LivingEntity.canSeeEntity` и
+`Raycast.canSeeEntity` с проверкой блоков и игровых объектов; отдельно доступен
+луч к произвольной точке. Это геометрическая линия видимости, не FOV/frustum.
+
+`EntityAffiliationProcessor` находит отряд (`party`), альянс игроков (`alliance`),
+отношения `FRIENDLY/HOSTILE` и фракцию NPC с репутацией. `EntityInterpolationProcessor`
+добавляет декодированные `Entity.prevX/prevY/prevZ` и штатный
+`Entity.getInterpolatedPosition(alpha)`. Доступны также предыдущие yaw/pitch.
+Отдельные `lastTickPos` и общая фракция мутантов не подтверждены.
+
+[Ключи API, семантика и результаты проверок](entity-state.md).
 
 ## Проверка `mappings.hpp`
 
