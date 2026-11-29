@@ -187,6 +187,51 @@ enum или исполняемый адрес сами по себе этого 
 
 Текущие возможности GUI: [пользовательские ограничения](../../class-repairing/docs/limitations.md).
 
+## Движок RedefineClasses вкомпилирован, но без видимого конструктора
+
+Прямая проверка гипотезы «взять готовый VM_RedefineClasses вместо ручного
+байт-патча»: `python -m sza.redefine_probe 17900 --output ../out/redefine-probe-17900.json`
+(из `jvm-tools`, read-only, self-test `--self-test`).
+
+Таблица имён VM-операций `0x3c4e880`, 67 записей, старт — `Dummy`. Проверка:
+`Deoptimize` = индекс 8, `RedefineClasses` = индекс 36 (совпадает с ранее
+найденным getter `mov eax,36; ret` на `0xd722e0`). `RetransformClasses` в
+таблице нет — ожидаемо: своей VM-операции у него нет, `JvmtiEnv::RetransformClasses`
+переиспользует `VM_RedefineClasses`.
+
+**vtable `VM_RedefineClasses` — `0x320ac88`** (getter в слоте 5). Слоты:
+
+| Слот | RVA тела | Что это |
+|---|---|---|
+| 0,1,3,4,8,11 | `0x14d530` | общий дефолт `xor eax,eax; ret` (`return false`) |
+| 2 | `0xd76fa0` | **реальное тело, 1155 Б, 239 инстр., 6 call — похоже на `doit()`** |
+| 5 | `0xd722e0` | `type()` → 36 |
+| 6 | `0x1fc7cf0` | 676 Б, обёрнуто обфускатором (cmp byte[rip],0 → SIMD paddb/pxor) |
+| 7 | `0x1fc7fa0` | 676 Б, тот же обфускатор-паттерн |
+| 9 | `0x72c730` | геттер-константа `mov eax,0xb0; ret` |
+| 10 | `0xd3ee90` | геттер-константа `mov eax,0x50; ret` |
+
+Итог: сам движок редефайна (vtable + нетривиальное тело `doit`, обрабатывающее
+верификацию, merge constant pool, инвалидацию зависимостей и деоптимизацию
+скомпилированных вызывающих — то, из-за чего гонки с JIT в этом пути нет) в
+`jvm.dll` присутствует. Это подтверждает, что ручной байт-патч воспроизводил
+именно этот код.
+
+**Но на vtable `0x320ac88` нет ни одной ссылки** — ни rip-relative `lea`/`mov` в
+исполняемых секциях, ни абсолютного указателя в `.rdata`/`.data`, ни `movabs`.
+Статического места, где конструируют `VM_RedefineClasses` (т.е. `JvmtiEnv::RedefineClasses`),
+не видно. Это согласуется с вырезанной agent-поверхностью JVMTI (GetEnv EVERSION,
+обнулённые capability-флаги) и с обфускацией потока управления (slots 6/7, см.
+заметку о flattening): статический поиск driver-функции заблокирован.
+
+Следствие для плана: дожимать байт-патч/слив очереди компилятора не нужно —
+правильный путь «использовать готовый RedefineClasses». Он упирается не в JIT, а
+в две вещи: (1) восстановить layout объекта `VM_RedefineClasses` для этой сборки —
+его можно вывести из чтений `this+offset` внутри тела `doit()` (`0xd76fa0`), не
+имея конструктора; (2) найти `VMThread::execute` и протокол подачи операции на
+safepoint с attached JavaThread, плюс проверить, что E629-вход принимает наш
+classbytes. Строка/enum/vtable сами по себе вызова не дают.
+
 ## Проверки этого этапа
 
 - `python -m unittest discover -s jvm-tools/tests`: 28/28, включая три теста
@@ -195,6 +240,8 @@ enum или исполняемый адрес сами по себе этого 
   однобазовые номера функций, отрицательный пример, ASCII и UTF-16.
 - `deopt_probe.py --self-test`: native-row и operation-vtable, обрезанные
   данные, неверные сигнатуры/getter и указатели вне исполняемых диапазонов.
+- `redefine_probe.py --self-test`: rip-relative lea-декодер (REX.W/REX.WR) и
+  детектор заглушки-слота. Живой прогон на PID 17900 нашёл vtable и тело doit.
 - Контрольный JVMTI-стенд: прошёл, MSVC 19.51.36260 / Temurin 17.0.21.1+2.
 - `cmake --build jvm-native/build --config Release --target sz_jvm_probe -j 4`:
   проба с исправленным ABI собрана.
