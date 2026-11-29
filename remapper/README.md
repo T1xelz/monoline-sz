@@ -69,6 +69,50 @@ set JAVA_HOME=<папка JDK 23, например из %USERPROFILE%\.gradle\jd
 Если процессор не нашёл свой класс, `map` завершится с кодом 2, а причина будет в
 логе.
 
+## Скелеты и мировые координаты костей
+
+`SkeletonProcessor` и `EntityBoneProcessor` добавляют скелеты игроков, NPC,
+мутантов и анимированных предметов. Поиск использует строки проверок, сигнатуры,
+связи типов и байткод; числовые имена классов не зашиты.
+
+| Ключи | Что доступно |
+|---|---|
+| `Skeleton`, `Bone`, `SkeletonState` | Кости по имени, список, индексы, родители, позиции и вращения |
+| `Vector3f`, `Quaternionf` | Компоненты по аргументам конструктора, независимо от порядка полей |
+| `AnimationContext`, `DynamicAnimationContext`, `AnimationPoseSource`, `SkeletonPoseSource` | Скелет, текущая поза, кеш позы |
+| `CharacterAnimation`, `PlayerAnimationLookup`, `PlayerAnimation` | Компонент игрока `character_anim`, контроллер и поза тела/брони |
+| `Npc`, `NpcAnimation`, `NpcConfig` | Контроллер NPC, поза тела, размер, приседание |
+| `Mutant`, `MutantAnimationHandler` | Обработчик анимации и контекст мутанта |
+| `BodyModel`, `CharacterAnimationController` | Контексты модели и признаки готовности |
+| `EntityPositionSource`, `MutantBonePositionSource` | Штатное интерполированное положение и привязка к кости мутанта |
+| `ItemAnimationHandler`, `SkeletonDebugRenderer` | Контекст предмета и встроенная отладочная отрисовка скелета |
+
+Маппинги экспортируются в существующие `mappings.json` и `mappings.hpp` без смены
+схемы. `SkeletonState.positions` — координаты модели, не мира. У видимого тела
+может быть свой скелет: его индексы нельзя переносить на основную анимацию.
+
+Готовый [Java-пример](examples/README.md) получает мировую позицию кости по
+актуальному `mappings.json`: без числовых имён в исходнике, с проверками готовности
+и полными JVM-дескрипторами. Вызывать внутри JVM клиента на render thread после
+обновления модели. [Статические доказательства цепочек](../jvm-tools/bones-global.md).
+
+Проверка 2026-11-29: global `class-repairing/out/final.jar` (SHA-256 указан в
+заметках выше), 23 семейства / 230 вариантов. JDK Temurin 23.0.2+7:
+
+```powershell
+.\gradlew.bat test installDist --no-daemon '-Pkotlin.compiler.execution.strategy=in-process'
+.\build\install\remapper\bin\remapper.bat map --out out/global
+.\src\test\cpp\check_mappings.bat out/global out/check-bones
+```
+
+Ожидалось: все процессоры и проверки определения вариантов успешны, экспорты
+совпадают. Получено: 10/10 процессоров, 36 классов / 38 методов / 54 поля;
+5 Kotlin-тестов, 4670 C++-кейсов определения вариантов и 3200 векторов кодеков
+прошли; C++17/20 собраны, JSON/HPP совпали. Java-пример собран с `--release 17`
+и прошёл автономные проверки вместе с загрузкой нового JSON. Последний лог
+маппинга: `out/global/bones-map.log` (генерируемый, в Git не входит).
+Совпадение координат с экраном живого клиента пока не проверялось.
+
 ## Проверка `mappings.hpp`
 
 ```

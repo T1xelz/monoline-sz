@@ -8,6 +8,8 @@ import remapper.processor.impl.MatrixProcessor
 import remapper.processor.impl.WorldProcessor
 import remapper.processor.impl.LocalPlayerProcessor
 import remapper.processor.impl.MinecraftProcessor
+import remapper.processor.impl.SkeletonProcessor
+import remapper.processor.impl.EntityBoneProcessor
 
 /** Registry of every processor. Order does not matter; the manager sorts by dependencies. */
 object Processors {
@@ -20,5 +22,7 @@ object Processors {
         LivingEntityProcessor(),
         MatrixProcessor(),
         CameraRotationProcessor(),
+        SkeletonProcessor(),
+        EntityBoneProcessor(),
     )
 }
