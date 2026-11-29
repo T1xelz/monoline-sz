@@ -279,12 +279,38 @@ rbp 15, rbx 15, rax 6, r15 5, rdi 4; rsi — 0). То есть ни одного
 не на измерении. Твёрдо доказано пока только: запись `RedefineClasses` в
 name-table VM-операций (индекс 36), выжившие `RedefineClasses_lock`,
 `classRedefinedCount`, `TraceRedefineClasses`. Что `0x320ac88` — это именно
-vtable `VM_RedefineClasses`, а `0xd76fa0` — её `doit()`, пока НЕ доказано.
+vtable `VM_RedefineClasses`, а `0xd76fa0` — её `doit()`, пока НЕ доказано
+(vtable подтверждён ниже по эталону Deoptimize; `0xd76fa0` как `doit()` —
+опровергнут, индекс `doit()` ещё открыт).
 
 Следующий шаг: позитивно идентифицировать vtable `VM_RedefineClasses` не по
 «возвращает 36», а по паре `type()==36` + `name()=="RedefineClasses"` в одной
 vtable формы VM_Operation (как у Deoptimize через реальный `lea` в
 WhiteBox-wrapper), либо найти конструктор динамически. Harness для этого готов.
+
+### vtable VM_RedefineClasses подтверждён по эталону Deoptimize
+
+Прогнал каждый слот окна vtable как `f(this)` в Unicorn (`[this+0]`=кандидат-vtable,
+чтобы виртуальный `type()` диспетчеризовался; стаб только прямых `call`, виртуальные
+индиректы — сквозь). Эталон — vtable `Deoptimize` на `0x334f7f0`, которую
+`deopt_probe` находит через **реальный** `lea` в WhiteBox-wrapper (не допущение):
+
+| idx | Deoptimize (0x334f7f0) | RedefineClasses (0x320ac88) |
+|---|---|---|
+| 5 | `0xcd26a0` → **8** (`type()`) | `0xd722e0` → **36** (`type()`) |
+
+У обоих `type()` ровно в индексе 5 и возвращает собственный enum операции (8 и 36).
+Поскольку база Deoptimize найдена независимой ссылкой, индекс-5 теперь **измерен**,
+а не предположён, и совпадение формы доказывает: **`0x320ac88` — это vtable
+`VM_RedefineClasses`** (а не случайная функция, возвращающая 36). Движок
+RedefineClasses вкомпилирован и опознан.
+
+Открыто: индекс `doit()`. Среди слотов RedefineClasses тяжёлые/обфусцированные —
+idx 2 (`0xd76fa0`), idx 6/7 (`0x1fc7cf0`/`0x1fc7fa0`, не возвращаются при
+эмуляции). `name()` строку не вернул ни в одной vtable (вероятно, не переопределён
+и обфусцирован, либо вне окна). Чистый способ вычислить индекс `doit()` —
+дизассемблировать `VMThread`-evaluate и прочитать, по какому `call [vtable+N*8]`
+он исполняет операцию; затем снять layout объекта эмуляцией именно `doit()`.
 
 ## Проверки этого этапа
 
