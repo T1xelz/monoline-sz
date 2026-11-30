@@ -53,8 +53,72 @@ def locate(rt, cname, name, descriptor):
         if process.read(bytecode, len(target.runtime_code)) == target.runtime_code:
             return dict(method=method, const_method=const_method, bytecode=bytecode,
                         length=len(target.runtime_code), protected=target.runtime_code,
-                        name=name + descriptor)
+                        name=name + descriptor, descriptor=descriptor)
     raise LookupError(f"{cname}.{name}{descriptor} address not found")
+
+
+# Method field offsets (this build; see jvm-native/docs/live-edit-investigation.md).
+M_I2I = 0x08           # _i2i_entry (interpreter entry)
+M_FLAGS = 0x10         # access flags + flags; bit 0x10 marks compiled
+M_CODE = 0x20          # _code (nmethod*): 0 = interpreted
+M_FROM_COMP = 0x38     # _from_compiled_entry
+M_FROM_INTERP = 0x50   # _from_interpreted_entry
+COMPILED_FLAG = 0x10
+
+
+def _class_methods(rt, klass):
+    """(method_address, JavaMethod) pairs for a loaded Klass."""
+    p = rt.process
+    count = p.u32(klass.address + 0x130)
+    vtable = p.ptr(klass.address)
+    array = rt._emulate(klass.address, p.ptr(vtable + 21 * 8), rt.base + 0x1cd3a7d)
+    return list(zip(p.unpack(array + 8, f"<{count}Q"), rt.declared_methods(klass)))
+
+
+def find_sibling_c2i(rt, cname, descriptor, exclude):
+    """_from_compiled_entry of any interpreted method with the same descriptor.
+    The c2i adapter is shared per signature, so any such method supplies it."""
+    p = rt.process
+    mods = [(m.base, m.end) for m in p.modules]
+    cc = [(r.base, r.end) for r in p.regions()
+          if r.readable and "x" in r.prot and not any(lo <= r.base < hi for lo, hi in mods)]
+    in_cc = lambda a: any(lo <= a < hi for lo, hi in cc)
+    pkg = cname.rsplit("/", 1)[0]
+    same_pkg = [c for c in rt.classes if c.name.rsplit(".", 1)[0] == pkg.replace("/", ".")]
+    order = [rt.by_name[cname]] + same_pkg + list(rt.classes)  # target, package, then the rest
+    scanned = set()
+    for klass in order:
+        if klass.address in scanned or len(scanned) > 400:
+            continue
+        scanned.add(klass.address)
+        try:
+            for method, jm in _class_methods(rt, klass):
+                c2i = p.ptr(method + M_FROM_COMP)
+                # a linked, interpreted method gives the signature's shared c2i adapter
+                if (jm.descriptor == descriptor and method != exclude
+                        and p.ptr(method + M_CODE) == 0 and in_cc(c2i)):
+                    return c2i
+        except Exception:
+            continue
+    return None
+
+
+def deopt_plan(rt, cname, found):
+    """Field writes that turn a compiled method back to interpreted (and let the
+    JIT recompile it from the current bytecode via normal invocation counting)."""
+    p = rt.process
+    method = found["method"]
+    i2i = p.ptr(method + M_I2I)
+    c2i = find_sibling_c2i(rt, cname, found["descriptor"], method)
+    if c2i is None:
+        raise LookupError(f"no interpreted sibling for descriptor {found['descriptor']}")
+    flags = p.u32(method + M_FLAGS)
+    # Point entries at the interpreter first, then drop _code: callers always
+    # reach valid code (the old nmethod stays in the code cache, just orphaned).
+    return [(method + M_FROM_INTERP, i2i.to_bytes(8, "little")),
+            (method + M_FROM_COMP, c2i.to_bytes(8, "little")),
+            (method + M_CODE, bytes(8)),
+            (method + M_FLAGS, (flags & ~COMPILED_FLAG).to_bytes(4, "little"))]
 
 
 PROCESS_VM_WRITE = 0x0020
@@ -110,6 +174,7 @@ def main():
     parser.add_argument("--method")       # name
     parser.add_argument("--descriptor")
     parser.add_argument("--return-const", type=float)  # constant to return
+    parser.add_argument("--deopt", action="store_true", help="force the method back to interpreted")
     parser.add_argument("--apply", action="store_true", help="WRITE to the live process")
     parser.add_argument("--backup", type=Path, help="where to save original bytes (json)")
     parser.add_argument("--self-test", action="store_true")
@@ -131,31 +196,41 @@ def main():
         return
     if args.pid is None or not args.cname:
         parser.error("pid, --class, --method, --descriptor required")
-    ret = args.descriptor.split(")")[1]
-    body = CONST_RETURN.get(ret, {}).get(args.return_const if ret != "F" else float(args.return_const))
-    if body is None:
-        parser.error(f"no no-CP const body for return {ret!r} value {args.return_const}")
     with Process(args.pid) as process:
         rt = JavaRuntime(process)
         found = locate(rt, args.cname, args.method, args.descriptor)
-        patch, decoded = encode_body(body, found["protected"])
         report = dict(created_utc=datetime.now(timezone.utc).isoformat(), pid=args.pid,
                       method=f"{args.cname}.{found['name']}",
                       bytecode_addr=hex(found["bytecode"]), length=found["length"],
-                      original=found["protected"].hex(), patch=patch.hex(),
-                      patch_decodes_to=decoded.hex(), applied=False)
+                      code_before=hex(process.ptr(found["method"] + M_CODE)), applied=False)
+        writes = []  # (address, bytes) to apply, in order
+        if args.return_const is not None:
+            ret = args.descriptor.split(")")[1]
+            body = CONST_RETURN.get(ret, {}).get(float(args.return_const) if ret == "F" else int(args.return_const))
+            if body is None:
+                parser.error(f"no no-CP const body for return {ret!r} value {args.return_const}")
+            patch, decoded = encode_body(body, found["protected"])
+            report.update(original=found["protected"].hex(), patch=patch.hex(),
+                          patch_decodes_to=decoded.hex())
+            writes.append((found["bytecode"], patch))
+        if args.deopt:
+            report["deopt_writes"] = [(hex(a), v.hex()) for a, v in deopt_plan(rt, args.cname, found)]
+            writes += deopt_plan(rt, args.cname, found)
         print(json.dumps(report, indent=2))
+        if not writes:
+            parser.error("nothing to do: pass --return-const and/or --deopt")
         if not args.apply:
             print("\nDRY-RUN: nothing written. Re-run with --apply to write.")
             return
         if args.backup:
             args.backup.write_text(json.dumps(report, indent=2), encoding="utf-8")
-        written = write_memory(args.pid, found["bytecode"], patch)
-        # verify by reading back
+        for address, data in writes:
+            write_memory(args.pid, address, data)
         with Process(args.pid) as verify:
-            now = verify.read(found["bytecode"], found["length"])
-        report.update(applied=True, written=written, readback=now.hex(),
-                      ok=now == patch)
+            report.update(applied=True, code_after=hex(verify.ptr(found["method"] + M_CODE)))
+            if args.return_const is not None:
+                now = verify.read(found["bytecode"], found["length"])
+                report.update(readback=now.hex(), bytecode_ok=now == writes[0][1])
         print(json.dumps(report, indent=2))
 
 
