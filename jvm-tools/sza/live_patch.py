@@ -103,6 +103,94 @@ def find_sibling_c2i(rt, cname, descriptor, exclude):
     return None
 
 
+def deopt_prefixes(rt, prefixes, *, apply=False, pid=None):
+    """Deopt every compiled method in classes whose name starts with any prefix.
+    c2i adapters are cached per descriptor from interpreted methods in the set, so
+    the whole inline chain (e.g. the physics engine) can be made to recompile and
+    re-inline patched leaf methods. Writes go through a single handle to shrink the
+    window where a running thread sees a half-updated method."""
+    p = rt.process
+    mods = [(m.base, m.end) for m in p.modules]
+    cc = [(r.base, r.end) for r in p.regions()
+          if r.readable and "x" in r.prot and not any(lo <= r.base < hi for lo, hi in mods)]
+    in_cc = lambda a: any(lo <= a < hi for lo, hi in cc)
+    dotted = tuple(x.replace("/", ".") for x in prefixes)
+    classes = [c for c in rt.classes if c.name.startswith(dotted)]
+    compiled, c2i_by_desc = [], {}
+    for klass in classes:
+        try:
+            methods = _class_methods(rt, klass)
+        except Exception:
+            continue
+        for method, jm in methods:
+            code = p.ptr(method + M_CODE)
+            c = p.ptr(method + M_FROM_COMP)
+            if code == 0 and in_cc(c):
+                c2i_by_desc.setdefault(jm.descriptor, c)
+            elif code:
+                compiled.append((method, jm.descriptor))
+    # Seed c2i for signatures missing from the target set by scanning more classes.
+    missing = {d for _, d in compiled if d not in c2i_by_desc}
+    if missing:
+        for klass in rt.classes:
+            if not missing:
+                break
+            if klass.name.startswith(dotted):
+                continue
+            try:
+                methods = _class_methods(rt, klass)
+            except Exception:
+                continue
+            for method, jm in methods:
+                if jm.descriptor in missing:
+                    c = p.ptr(method + M_FROM_COMP)
+                    if p.ptr(method + M_CODE) == 0 and in_cc(c):
+                        c2i_by_desc[jm.descriptor] = c
+                        missing.discard(jm.descriptor)
+    plan = []
+    for method, desc in compiled:
+        c2i = c2i_by_desc.get(desc)
+        if c2i is None:
+            continue  # no interpreted method of this signature to source the c2i adapter
+        i2i = p.ptr(method + M_I2I)
+        flags = p.u32(method + M_FLAGS)
+        plan += [(method + M_FROM_INTERP, i2i.to_bytes(8, "little")),
+                 (method + M_FROM_COMP, c2i.to_bytes(8, "little")),
+                 (method + M_CODE, bytes(8)),
+                 (method + M_FLAGS, (flags & ~COMPILED_FLAG).to_bytes(4, "little"))]
+    result = dict(classes=len(classes), compiled=len(compiled),
+                  deopted=len(plan) // 4, skipped=len(compiled) - len(plan) // 4)
+    if apply:
+        handle = _open_writer(pid)
+        try:
+            for address, data in plan:
+                _write_at(handle, address, data)
+        finally:
+            w.k32.CloseHandle(handle)
+    return result
+
+
+def _open_writer(pid):
+    _write_api()
+    w.enable_debug_privilege()
+    handle = w.k32.OpenProcess(PROCESS_VM_WRITE | PROCESS_VM_OPERATION
+                               | w.PROCESS_QUERY_INFORMATION, False, pid)
+    if not handle:
+        raise C.WinError(C.get_last_error())
+    return handle
+
+
+def _write_at(handle, address, data):
+    old = w.W.DWORD(0)
+    w.k32.VirtualProtectEx(handle, address, len(data), PAGE_READWRITE, C.byref(old))
+    n = C.c_size_t(0)
+    ok = w.k32.WriteProcessMemory(handle, address, data, len(data), C.byref(n))
+    restore = w.W.DWORD(0)
+    w.k32.VirtualProtectEx(handle, address, len(data), old.value, C.byref(restore))
+    if not ok or n.value != len(data):
+        raise C.WinError(C.get_last_error())
+
+
 def deopt_plan(rt, cname, found):
     """Field writes that turn a compiled method back to interpreted (and let the
     JIT recompile it from the current bytecode via normal invocation counting)."""
@@ -175,6 +263,8 @@ def main():
     parser.add_argument("--descriptor")
     parser.add_argument("--return-const", type=float)  # constant to return
     parser.add_argument("--deopt", action="store_true", help="force the method back to interpreted")
+    parser.add_argument("--deopt-prefix", action="append", default=[],
+                        help="deopt all compiled methods in classes under this prefix (repeatable)")
     parser.add_argument("--apply", action="store_true", help="WRITE to the live process")
     parser.add_argument("--backup", type=Path, help="where to save original bytes (json)")
     parser.add_argument("--self-test", action="store_true")
@@ -194,8 +284,19 @@ def main():
             raise AssertionError("expected overflow error")
         print("self-test passed")
         return
-    if args.pid is None or not args.cname:
-        parser.error("pid, --class, --method, --descriptor required")
+    if args.pid is None:
+        parser.error("pid required")
+    if args.deopt_prefix:
+        with Process(args.pid) as process:
+            rt = JavaRuntime(process)
+            result = deopt_prefixes(rt, args.deopt_prefix, apply=args.apply, pid=args.pid)
+        result["applied"] = args.apply
+        print(json.dumps(result, indent=2))
+        if not args.apply:
+            print("\nDRY-RUN: nothing written. Re-run with --apply to deopt.")
+        return
+    if not args.cname:
+        parser.error("--class, --method, --descriptor required")
     with Process(args.pid) as process:
         rt = JavaRuntime(process)
         found = locate(rt, args.cname, args.method, args.descriptor)
