@@ -1,4 +1,4 @@
-// Calls the patched Version.main once; live_patch.py owns patching and rollback.
+// Calls patched Version.main and getVersion once; the Python utility owns rollback.
 #include "sz/jvm_attach.hpp"
 
 #include <Windows.h>
@@ -7,6 +7,8 @@
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
+#include <string>
+#include <variant>
 
 static DWORD WINAPI sz_println_worker(void* parameter) {
     wchar_t path[MAX_PATH]{};
@@ -50,6 +52,22 @@ static DWORD WINAPI sz_println_worker(void* parameter) {
         log << "invoke Version.main(null)" << std::endl;
         (void)sz_jvm_call(runtime, stub, thread, method, {}, args, false);
         log << "Version.main returned" << std::endl;
+
+        log << "locate org.lwjgl.Version.getVersion()Ljava/lang/String;" << std::endl;
+        const auto get_version = runtime.find_method(klass, "getVersion", "()Ljava/lang/String;", true);
+        const auto version_entries = runtime.method_entries(get_version);
+        log << "Method 0x" << std::hex << get_version.address << ", code 0x" << version_entries.code
+            << ", entry 0x" << version_entries.from_interpreted << std::dec << std::endl;
+        if (version_entries.code) {
+            throw std::runtime_error("getVersion is compiled; select an interpreted target before invoking");
+        }
+        log << "invoke Version.getVersion()" << std::endl;
+        const auto version = sz_jvm_call(runtime, stub, thread, get_version, {}, {}, false);
+        const auto* text = std::get_if<std::string>(&version);
+        if (!text) {
+            throw std::runtime_error("Version.getVersion returned null instead of a String");
+        }
+        log << "Version.getVersion returned \"" << *text << '"' << std::endl;
         passed = true;
     } catch (const std::exception& error) {
         log << "error: " << error.what() << std::endl;

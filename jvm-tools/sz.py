@@ -624,9 +624,40 @@ def cmd_repl(p, a):
                   "jvm() -> JavaRuntime", local=ns)
 
 
+def cmd_patch(p, a):
+    from sza.class_patch import execute_report, plan_patch, preview_class, verify_source
+    data = a.source.read_bytes()
+    with p.snapshot():
+        rt = JavaRuntime(p)
+        report = plan_patch(rt, a.cname, data, a.method, a.descriptor, a.loader)
+    report["source"] = str(a.source.resolve())
+    if report["ready"]:
+        preview = preview_class(rt, report)
+        report["verification"] = verify_source(rt, report["class_name"], preview, a.classpath)
+    print(json.dumps(report, indent=2, ensure_ascii=False))
+    if not report["ready"]:
+        raise ValueError("patch blocked: the entire plan must be compatible; nothing written")
+    if a.apply:
+        print(json.dumps(execute_report(rt, report, backup=a.backup), indent=2))
+    else:
+        print("DRY-RUN: nothing written. Use --apply to write with an automatic backup.")
+
+
+def cmd_restore(p, a):
+    from sza.class_patch import execute_report
+    try:
+        report = json.loads(a.backup.read_text(encoding="utf-8"))
+        if not isinstance(report, dict) or not isinstance(report.get("writes"), list):
+            raise ValueError("expected a class-patch backup")
+        result = execute_report(JavaRuntime(p), report, restoring=True, backup=a.backup)
+    except (KeyError, TypeError) as error:
+        raise ValueError(f"invalid class-patch backup: {error}") from error
+    print(json.dumps(result, indent=2))
+
+
 def main():
     ap = argparse.ArgumentParser(
-        prog="sz", description="Read-only analysis of a running process. "
+        prog="sz", description="Runtime inspection and explicit class-body patching. "
         "Addresses are expressions: hex, module+off, module!Export, [deref].")
     ap.add_argument("-p", "--proc",
                     default=os.environ.get("SZ_TARGET", szdeob_config.PROCESS),
@@ -637,6 +668,21 @@ def main():
         sp = sub.add_parser(name, help=help_)
         sp.set_defaults(fn=fn)
         return sp
+
+    s = add("patch", cmd_patch, "plan/apply compatible methods from an edited .class")
+    s.add_argument("--class", dest="cname", required=True)
+    s.add_argument("--from", dest="source", type=Path, required=True)
+    s.add_argument("--pid", type=int, help="target PID (overrides global -p)")
+    s.add_argument("--method", help="only this declared method; default: all changed methods")
+    s.add_argument("--descriptor", help="required to select an overloaded method")
+    s.add_argument("--loader", type=num, help="ClassLoaderData address from a previous plan")
+    s.add_argument("--classpath", action="append", type=Path, default=[],
+                   help="standard verification dependency jar/directory (repeatable)")
+    s.add_argument("--apply", action="store_true", help="write after the entire plan passes")
+    s.add_argument("--backup", type=Path, help="backup destination; default: automatic out/patches file")
+    s = add("restore", cmd_restore, "restore a class-patch backup in the same process session")
+    s.add_argument("backup", type=Path)
+    s.add_argument("--pid", type=int, help="target PID (overrides global -p)")
 
     s = add("ps", cmd_ps, "list processes")
     s.add_argument("filter", nargs="?")
@@ -761,13 +807,13 @@ def main():
             ap.error("verify-methods: give a dump file or --live N")
         return cmd_verify_methods(None, a)
     try:
-        with Process(a.proc) as p:
-            if a.fn in (cmd_watch, cmd_repl, cmd_serve):  # these must see memory change
+        with Process(getattr(a, "pid", None) or a.proc) as p:
+            if a.fn in (cmd_watch, cmd_repl, cmd_serve, cmd_patch, cmd_restore):
                 a.fn(p, a)
             else:
                 with p.snapshot():
                     a.fn(p, a)
-    except (LookupError, ValueError, OSError, jvm_layout.LayoutError) as e:
+    except (LookupError, ValueError, OSError, RuntimeError) as e:
         sys.exit(f"sz: {e}")
 
 

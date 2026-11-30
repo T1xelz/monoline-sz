@@ -20,6 +20,23 @@ python -m venv .venv
 
 ## CLI
 
+### Пакетное изменение методов из `.class`
+
+```powershell
+.\sz.cmd patch --pid 4884 --class org.lwjgl.Version --from EditedVersion.class
+.\sz.cmd patch --pid 4884 --class org.lwjgl.Version --from EditedVersion.class --apply
+.\sz.cmd restore out/patches/<backup>.json --pid 4884
+```
+
+По умолчанию первая команда только проверяет и показывает план. `--apply`
+создаёт общий бэкап автоматически. `--method getVersion` выбирает один метод;
+при перегрузках нужен `--descriptor`. Неподдерживаемый изменённый метод
+блокирует весь пакет до записи. Поддерживаются существующие тела
+интерпретируемых методов с совместимой структурой класса и CP.
+Горячие/JIT-методы, новые константы, увеличение выделенного места и изменение
+таблиц исключений/stack maps отклоняются. Это ограниченный patch, не
+`RedefineClasses`. [Границы, проверки и живой прогон](../jvm-native/docs/class-patch.md).
+
 `sz.cmd` запускает `sz.py` через `.venv`. Цель — `stalzonew.exe`, другая
 задаётся `-p <pid|имя.exe>` или `SZ_TARGET`.
 
