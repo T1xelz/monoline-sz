@@ -129,6 +129,11 @@ endif()
 # Probe DLL: its encrypted E629 record is built from a fixture or supplied .class.
 option(SZ_JVM_BRIDGE_BUILD_PROBE "Build the in-game probe DLL" ON)
 if(SZ_JVM_BRIDGE_BUILD_PROBE)
+    add_library(sz_jvm_println_probe SHARED src/probe_println.cpp)
+    target_link_libraries(sz_jvm_println_probe PRIVATE sz::jvm_bridge)
+    target_compile_definitions(sz_jvm_println_probe PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_options(sz_jvm_println_probe PRIVATE /W4 /permissive- /EHa)
+
     add_library(sz_jvm_probe SHARED src/probe.cpp)
     set(SZ_JVM_PROBE_TAG "v112" CACHE STRING "probe DLL name suffix")
     set(SZ_JVM_PROBE_CLASS "" CACHE FILEPATH "Ordinary .class file to convert and embed in the probe")

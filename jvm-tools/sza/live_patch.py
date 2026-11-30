@@ -1,15 +1,14 @@
 """Live in-memory patch of a loaded method's (protected) bytecode.
 
 Pipeline: locate the method's ConstMethod bytecode in the running JVM, encode a
-new standard JVM body into the client's protected form (szdeob.encoder), pad to
-the original byte length with width-1 fillers, and (only with --apply) write it
+new standard JVM body into the client's protected form (szdeob.encoder), keep
+the original dead tail to preserve length, and (only with --apply) write it
 with a backup of the original bytes. dry-run writes nothing.
 
 The protected transform is the one szdeob already knows (see
-jvm-native/docs/live-edit-investigation.md). Field/invoke operands carry a
-transformed index into the live pool, so this minimal tool supports only bodies
-without constant-pool references (e.g. const-return): exactly what a first,
-reversible behaviour change needs.
+jvm-native/docs/live-edit-investigation.md). Live field/invoke operands use
+CP-cache indices; string loads use the resolved-reference map. --println reuses
+an existing literal and references from the target class's constant pool.
 """
 import argparse
 import ctypes as C
@@ -18,29 +17,112 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import Process
+from .class_skeleton import _ConstantPool
 from .java_runtime import JavaRuntime
-from szdeob.decoder.restore_class import translate_code
+from .live_classfile import _LivePool
+from szdeob.decoder.restore_class import INSTRUCTIONS, cp_value, translate_code
 from szdeob.encoder import _encode_simple_bytecode
 from szdeob.runtime import winapi as w
 
-def encode_body(standard_body, original):
+def reference_operand(rt, klass):
+    """Snapshot the inverse of JavaRuntime.code_reference_index."""
+    p = rt.process
+    pool = rt.constant_pool(klass)
+    decode = rt.code_reference_index(klass)  # validates the cache and map lengths
+    cache = p.ptr(pool + 0x40)
+    if not cache:
+        return None  # not rewritten yet: ordinary big-endian CP operands
+    fields = {}
+    for index in range(p.u32(cache)):
+        operand = index.to_bytes(2, "little")
+        fields.setdefault(decode(0xb2, operand), operand)
+    reference_map = p.ptr(pool + 0x30)
+    strings = {}
+    for index in range(p.u32(reference_map) if reference_map else 0):
+        cp_index = p.u16(reference_map + 4 + index * 2)
+        if cp_index:
+            strings.setdefault(cp_index, index)
+
+    def operand(opcode, index, width):
+        if opcode in (0x12, 0x13):
+            if index not in strings:
+                raise ValueError(f"CP #{index} has no resolved-reference index")
+            return strings[index].to_bytes(width, "little")
+        if 0xb2 <= opcode <= 0xb9:
+            if index not in fields:
+                raise ValueError(f"CP #{index} has no cache entry")
+            return fields[index]
+        return index.to_bytes(width, "big")
+
+    return operand
+
+
+def println_body(pool, text):
+    """Build a void body using only references already in this class."""
+    def member(tag, owner, name, descriptor):
+        for index, (kind, value) in enumerate(pool):
+            if kind != tag:
+                continue
+            class_index, nat_index = value
+            class_name = cp_value(pool, cp_value(pool, class_index, 7), 1)
+            name_index, descriptor_index = cp_value(pool, nat_index, 12)
+            if (class_name == owner and cp_value(pool, name_index, 1) == name
+                    and cp_value(pool, descriptor_index, 1) == descriptor):
+                return index.to_bytes(2, "big")
+        raise ValueError(f"missing {owner.decode()}.{name.decode()} in target constant pool")
+
+    out = member(9, b"java/lang/System", b"out", b"Ljava/io/PrintStream;")
+    println = member(10, b"java/io/PrintStream", b"println", b"(Ljava/lang/String;)V")
+    literal_pool = _ConstantPool()
+    literal = literal_pool.entries[literal_pool.utf8(text)][3:]
+    for index, (tag, value) in enumerate(pool):
+        if tag == 8 and cp_value(pool, value, 1) == literal:
+            return b"\xb2" + out + b"\x13" + index.to_bytes(2, "big") + b"\xb6" + println + b"\xb1"
+    raise ValueError(f"literal {text!r} is absent from target constant pool")
+
+
+def encode_body(standard_body, original, *, pool=None, operand=None, reference_index=None):
     """(protected_patch, decoded_core) replacing the head of `original` with a
-    no-CP standard body. The original tail is kept: it is dead after the new
+    standard body. The original tail is kept: it is dead after the new
     body's return, so no filler bytes are introduced and length is preserved.
     `_encode_simple_bytecode` self-validates the core via `translate_code`.
     """
-    core, _ = _encode_simple_bytecode(bytes(standard_body))
+    pool = [(0, None)] if pool is None else pool
+    core, positions = _encode_simple_bytecode(bytes(standard_body), pool,
+                                             {i: i for i in range(1, len(pool))})
+    expected = bytes(translate_code(core, pool)[0])
+    core = bytearray(core)
+    if operand is not None:
+        if reference_index is None:
+            raise ValueError("live operands require a readback decoder")
+        for standard_offset, offset in sorted(positions.items(), reverse=True):
+            if offset == len(core):
+                continue
+            width, opcode = INSTRUCTIONS.get(core[offset], (0, None))
+            if opcode in (0x12, 0x13) or 0xb2 <= opcode <= 0xb9:
+                index_width = 1 if opcode == 0x12 else 2
+                index = int.from_bytes(core[offset + 1:offset + 1 + index_width], "big")
+                if opcode in (0x12, 0x13):
+                    cp_value(pool, index, 8)
+                    core[offset] = 0xe6 if width == 2 else 0xe7
+                    if opcode == 0x12:
+                        # The live decoder canonicalizes fast_aldc to ldc_w.
+                        expected = (expected[:standard_offset] + b"\x13" + index.to_bytes(2, "big")
+                                    + expected[standard_offset + 2:])
+                core[offset + 1:offset + 1 + index_width] = operand(opcode, index, index_width)
     core = bytes(core)
     if len(core) > len(original):
         raise ValueError(f"encoded body {len(core)}B exceeds method length {len(original)}B")
-    decoded_core = bytes(translate_code(core, [(0, None)])[0])  # ends in terminal, validates
+    decoded_core = bytes(translate_code(core, pool, reference_index=reference_index)[0])
+    if decoded_core != expected:
+        raise ValueError("live operand round-trip changed the method body")
     patch = core + bytes(original)[len(core):]
     return patch, decoded_core
 
 
 def locate(rt, cname, name, descriptor):
     process = rt.process
-    klass = rt.by_name[cname]
+    klass = rt.find_class(cname)
     target = next(m for m in rt.declared_methods(klass)
                   if m.name == name and m.descriptor == descriptor)
     address = klass.address
@@ -262,6 +344,7 @@ def main():
     parser.add_argument("--method")       # name
     parser.add_argument("--descriptor")
     parser.add_argument("--return-const", type=float)  # constant to return
+    parser.add_argument("--println", help="replace a void method with println of an existing literal")
     parser.add_argument("--deopt", action="store_true", help="force the method back to interpreted")
     parser.add_argument("--deopt-prefix", action="append", default=[],
                         help="deopt all compiled methods in classes under this prefix (repeatable)")
@@ -270,6 +353,8 @@ def main():
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
+        import unittest
+
         original = bytes.fromhex("6d6d388103003881030044827ef7") + bytes(50)  # Vector3f.length()F shape
         patch, decoded = encode_body(b"\x0d\xae", original)  # fconst_2; freturn
         assert len(patch) == len(original) and decoded == b"\x0d\xae", (patch.hex(), decoded.hex())
@@ -282,10 +367,19 @@ def main():
             pass
         else:
             raise AssertionError("expected overflow error")
+        suite = unittest.defaultTestLoader.discover(
+            str(Path(__file__).resolve().parents[1] / "tests"), pattern="test_live_patch.py")
+        if not unittest.TextTestRunner().run(suite).wasSuccessful():
+            raise AssertionError("live CP self-test failed")
         print("self-test passed")
         return
     if args.pid is None:
         parser.error("pid required")
+    if args.println is not None:
+        if args.return_const is not None or args.deopt_prefix:
+            parser.error("--println cannot be combined with --return-const or --deopt-prefix")
+        if args.apply and args.backup is None:
+            parser.error("--println --apply requires --backup")
     if args.deopt_prefix:
         with Process(args.pid) as process:
             rt = JavaRuntime(process)
@@ -295,7 +389,7 @@ def main():
         if not args.apply:
             print("\nDRY-RUN: nothing written. Re-run with --apply to deopt.")
         return
-    if not args.cname:
+    if not all((args.cname, args.method, args.descriptor)):
         parser.error("--class, --method, --descriptor required")
     with Process(args.pid) as process:
         rt = JavaRuntime(process)
@@ -305,6 +399,22 @@ def main():
                       bytecode_addr=hex(found["bytecode"]), length=found["length"],
                       code_before=hex(process.ptr(found["method"] + M_CODE)), applied=False)
         writes = []  # (address, bytes) to apply, in order
+        if args.println is not None:
+            klass = rt.find_class(args.cname)
+            target = next(m for m in rt.declared_methods(klass)
+                          if m.name == args.method and m.descriptor == args.descriptor)
+            if not args.descriptor.endswith(")V") or target.max_stack < 2 or target.handlers:
+                parser.error("--println requires a void method, max_stack >= 2, and no exception handlers")
+            pool = _LivePool(rt, rt.constant_pool(klass)).entries
+            body = println_body(pool, args.println)
+            patch, decoded = encode_body(body, found["protected"], pool=pool,
+                                         operand=reference_operand(rt, klass),
+                                         reference_index=rt.code_reference_index(klass))
+            report.update(original=found["protected"].hex(), patch=patch.hex(),
+                          patch_decodes_to=decoded.hex(), core_length=len(_encode_simple_bytecode(
+                              body, pool, {i: i for i in range(1, len(pool))})[0]),
+                          println=args.println)
+            writes.append((found["bytecode"], patch))
         if args.return_const is not None:
             ret = args.descriptor.split(")")[1]
             body = CONST_RETURN.get(ret, {}).get(float(args.return_const) if ret == "F" else int(args.return_const))
@@ -315,23 +425,35 @@ def main():
                           patch_decodes_to=decoded.hex())
             writes.append((found["bytecode"], patch))
         if args.deopt:
-            report["deopt_writes"] = [(hex(a), v.hex()) for a, v in deopt_plan(rt, args.cname, found)]
-            writes += deopt_plan(rt, args.cname, found)
+            plan = deopt_plan(rt, args.cname, found)
+            report["deopt_writes"] = [(hex(a), v.hex()) for a, v in plan]
+            writes += plan
+        report["writes"] = [dict(address=hex(a), original=process.read(a, len(v)).hex(), patch=v.hex())
+                            for a, v in writes]
         print(json.dumps(report, indent=2))
         if not writes:
-            parser.error("nothing to do: pass --return-const and/or --deopt")
+            parser.error("nothing to do: pass --println, --return-const and/or --deopt")
         if not args.apply:
             print("\nDRY-RUN: nothing written. Re-run with --apply to write.")
             return
         if args.backup:
-            args.backup.write_text(json.dumps(report, indent=2), encoding="utf-8")
+            with args.backup.open("x", encoding="utf-8") as backup:
+                backup.write(json.dumps(report, indent=2))
         for address, data in writes:
             write_memory(args.pid, address, data)
         with Process(args.pid) as verify:
             report.update(applied=True, code_after=hex(verify.ptr(found["method"] + M_CODE)))
-            if args.return_const is not None:
+            if args.return_const is not None or args.println is not None:
                 now = verify.read(found["bytecode"], found["length"])
                 report.update(readback=now.hex(), bytecode_ok=now == writes[0][1])
+                if not report["bytecode_ok"]:
+                    raise RuntimeError("bytecode readback differs from patch; original bytes are in backup")
+                if args.println is not None:
+                    decoded = translate_code(now[:report["core_length"]], pool,
+                                             reference_index=rt.code_reference_index(klass))[0]
+                    report["readback_decodes_to"] = decoded.hex()
+                    if decoded != body:
+                        raise RuntimeError("println readback did not round-trip")
         print(json.dumps(report, indent=2))
 
 
