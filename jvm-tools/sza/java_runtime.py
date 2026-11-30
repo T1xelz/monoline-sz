@@ -64,6 +64,8 @@ class JavaMethod:
     max_locals: int = 0
     stack_map: bytes = b""
     handlers: tuple[tuple[int, int, int, int], ...] = ()
+    address: int = 0
+    const_method: int = 0
 
 
 class JavaRuntime:
@@ -336,7 +338,8 @@ class JavaRuntime:
                     handlers = tuple(process.unpack(offset, "<4H")
                                      for offset in range(start, end, 8))
             result.append(JavaMethod(klass, name, descriptor, flags, code,
-                                     max_stack, max_locals, stack_map, handlers))
+                                     max_stack, max_locals, stack_map, handlers,
+                                     method, const_method))
         return tuple(result)
 
     def code_reference_index(self, klass):

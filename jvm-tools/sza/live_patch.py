@@ -81,15 +81,18 @@ def println_body(pool, text):
     raise ValueError(f"literal {text!r} is absent from target constant pool")
 
 
-def encode_body(standard_body, original, *, pool=None, operand=None, reference_index=None):
+def encode_body(standard_body, original=None, *, pool=None, operand=None, reference_index=None,
+                cp_index_map=None):
     """(protected_patch, decoded_core) replacing the head of `original` with a
     standard body. The original tail is kept: it is dead after the new
     body's return, so no filler bytes are introduced and length is preserved.
+    With original=None, return the unpadded core for class-level planning.
     `_encode_simple_bytecode` self-validates the core via `translate_code`.
     """
     pool = [(0, None)] if pool is None else pool
-    core, positions = _encode_simple_bytecode(bytes(standard_body), pool,
-                                             {i: i for i in range(1, len(pool))})
+    if cp_index_map is None:
+        cp_index_map = {i: i for i in range(1, len(pool))}
+    core, positions = _encode_simple_bytecode(bytes(standard_body), pool, cp_index_map)
     expected = bytes(translate_code(core, pool)[0])
     core = bytearray(core)
     if operand is not None:
@@ -99,11 +102,12 @@ def encode_body(standard_body, original, *, pool=None, operand=None, reference_i
             if offset == len(core):
                 continue
             width, opcode = INSTRUCTIONS.get(core[offset], (0, None))
-            if opcode in (0x12, 0x13) or 0xb2 <= opcode <= 0xb9:
+            if opcode is not None and (opcode in (0x12, 0x13) or 0xb2 <= opcode <= 0xb9):
                 index_width = 1 if opcode == 0x12 else 2
                 index = int.from_bytes(core[offset + 1:offset + 1 + index_width], "big")
                 if opcode in (0x12, 0x13):
-                    cp_value(pool, index, 8)
+                    if pool[index][0] != 8:
+                        continue  # Only String loads use the resolved-reference map.
                     core[offset] = 0xe6 if width == 2 else 0xe7
                     if opcode == 0x12:
                         # The live decoder canonicalizes fast_aldc to ldc_w.
@@ -111,145 +115,61 @@ def encode_body(standard_body, original, *, pool=None, operand=None, reference_i
                                     + expected[standard_offset + 2:])
                 core[offset + 1:offset + 1 + index_width] = operand(opcode, index, index_width)
     core = bytes(core)
-    if len(core) > len(original):
+    if original is not None and len(core) > len(original):
         raise ValueError(f"encoded body {len(core)}B exceeds method length {len(original)}B")
     decoded_core = bytes(translate_code(core, pool, reference_index=reference_index)[0])
     if decoded_core != expected:
         raise ValueError("live operand round-trip changed the method body")
+    if original is None:
+        return core, decoded_core
     patch = core + bytes(original)[len(core):]
     return patch, decoded_core
 
 
 def locate(rt, cname, name, descriptor):
-    process = rt.process
     klass = rt.find_class(cname)
-    target = next(m for m in rt.declared_methods(klass)
-                  if m.name == name and m.descriptor == descriptor)
-    address = klass.address
-    count = process.u32(address + 0x130)
-    vtable = process.ptr(address)
-    array = rt._emulate(address, process.ptr(vtable + 21 * 8), rt.base + 0x1cd3a7d)
-    for method in process.unpack(array + 8, f"<{count}Q"):
-        const_method = process.ptr(method + 0x28)
-        bytecode = const_method + 0x48
-        if process.read(bytecode, len(target.runtime_code)) == target.runtime_code:
-            return dict(method=method, const_method=const_method, bytecode=bytecode,
-                        length=len(target.runtime_code), protected=target.runtime_code,
-                        name=name + descriptor, descriptor=descriptor)
-    raise LookupError(f"{cname}.{name}{descriptor} address not found")
+    target = next((m for m in rt.declared_methods(klass)
+                   if m.name == name and m.descriptor == descriptor), None)
+    if target is None:
+        raise LookupError(f"{cname}.{name}{descriptor} not found")
+    if not target.address or not target.const_method or target.runtime_code is None:
+        raise ValueError(f"{cname}.{name}{descriptor} has no patchable bytecode metadata")
+    return dict(method=target.address, const_method=target.const_method,
+                bytecode=target.const_method + 0x48, length=len(target.runtime_code),
+                protected=target.runtime_code, name=name + descriptor, descriptor=descriptor)
 
 
 # Method field offsets (this build; see jvm-native/docs/live-edit-investigation.md).
 M_I2I = 0x08           # _i2i_entry (interpreter entry)
-M_FLAGS = 0x10         # access flags + flags; bit 0x10 marks compiled
+M_FLAGS = 0x10         # Java access flags; 0x10 is ACC_FINAL, not a JIT flag
 M_CODE = 0x20          # _code (nmethod*): 0 = interpreted
 M_FROM_COMP = 0x38     # _from_compiled_entry
 M_FROM_INTERP = 0x50   # _from_interpreted_entry
-COMPILED_FLAG = 0x10
+
+DEOPT_UNAVAILABLE = "deoptimization requires a verified VM safepoint and compilation-job protocol"
 
 
 def _class_methods(rt, klass):
-    """(method_address, JavaMethod) pairs for a loaded Klass."""
-    p = rt.process
-    count = p.u32(klass.address + 0x130)
-    vtable = p.ptr(klass.address)
-    array = rt._emulate(klass.address, p.ptr(vtable + 21 * 8), rt.base + 0x1cd3a7d)
-    return list(zip(p.unpack(array + 8, f"<{count}Q"), rt.declared_methods(klass)))
-
-
-def find_sibling_c2i(rt, cname, descriptor, exclude):
-    """_from_compiled_entry of any interpreted method with the same descriptor.
-    The c2i adapter is shared per signature, so any such method supplies it."""
-    p = rt.process
-    mods = [(m.base, m.end) for m in p.modules]
-    cc = [(r.base, r.end) for r in p.regions()
-          if r.readable and "x" in r.prot and not any(lo <= r.base < hi for lo, hi in mods)]
-    in_cc = lambda a: any(lo <= a < hi for lo, hi in cc)
-    pkg = cname.rsplit("/", 1)[0]
-    same_pkg = [c for c in rt.classes if c.name.rsplit(".", 1)[0] == pkg.replace("/", ".")]
-    order = [rt.by_name[cname]] + same_pkg + list(rt.classes)  # target, package, then the rest
-    scanned = set()
-    for klass in order:
-        if klass.address in scanned or len(scanned) > 400:
-            continue
-        scanned.add(klass.address)
-        try:
-            for method, jm in _class_methods(rt, klass):
-                c2i = p.ptr(method + M_FROM_COMP)
-                # a linked, interpreted method gives the signature's shared c2i adapter
-                if (jm.descriptor == descriptor and method != exclude
-                        and p.ptr(method + M_CODE) == 0 and in_cc(c2i)):
-                    return c2i
-        except Exception:
-            continue
-    return None
+    """(method_address, JavaMethod) pairs, preserving overpass filtering."""
+    methods = rt.declared_methods(klass)
+    if any(not method.address for method in methods):
+        raise ValueError("method metadata has no exact Method address")
+    return [(method.address, method) for method in methods]
 
 
 def deopt_prefixes(rt, prefixes, *, apply=False, pid=None):
-    """Deopt every compiled method in classes whose name starts with any prefix.
-    c2i adapters are cached per descriptor from interpreted methods in the set, so
-    the whole inline chain (e.g. the physics engine) can be made to recompile and
-    re-inline patched leaf methods. Writes go through a single handle to shrink the
-    window where a running thread sees a half-updated method."""
-    p = rt.process
-    mods = [(m.base, m.end) for m in p.modules]
-    cc = [(r.base, r.end) for r in p.regions()
-          if r.readable and "x" in r.prot and not any(lo <= r.base < hi for lo, hi in mods)]
-    in_cc = lambda a: any(lo <= a < hi for lo, hi in cc)
+    """Report compiled methods; direct entry-point rewriting is unsupported."""
     dotted = tuple(x.replace("/", ".") for x in prefixes)
     classes = [c for c in rt.classes if c.name.startswith(dotted)]
-    compiled, c2i_by_desc = [], {}
+    compiled = 0
     for klass in classes:
-        try:
-            methods = _class_methods(rt, klass)
-        except Exception:
-            continue
-        for method, jm in methods:
-            code = p.ptr(method + M_CODE)
-            c = p.ptr(method + M_FROM_COMP)
-            if code == 0 and in_cc(c):
-                c2i_by_desc.setdefault(jm.descriptor, c)
-            elif code:
-                compiled.append((method, jm.descriptor))
-    # Seed c2i for signatures missing from the target set by scanning more classes.
-    missing = {d for _, d in compiled if d not in c2i_by_desc}
-    if missing:
-        for klass in rt.classes:
-            if not missing:
-                break
-            if klass.name.startswith(dotted):
-                continue
-            try:
-                methods = _class_methods(rt, klass)
-            except Exception:
-                continue
-            for method, jm in methods:
-                if jm.descriptor in missing:
-                    c = p.ptr(method + M_FROM_COMP)
-                    if p.ptr(method + M_CODE) == 0 and in_cc(c):
-                        c2i_by_desc[jm.descriptor] = c
-                        missing.discard(jm.descriptor)
-    plan = []
-    for method, desc in compiled:
-        c2i = c2i_by_desc.get(desc)
-        if c2i is None:
-            continue  # no interpreted method of this signature to source the c2i adapter
-        i2i = p.ptr(method + M_I2I)
-        flags = p.u32(method + M_FLAGS)
-        plan += [(method + M_FROM_INTERP, i2i.to_bytes(8, "little")),
-                 (method + M_FROM_COMP, c2i.to_bytes(8, "little")),
-                 (method + M_CODE, bytes(8)),
-                 (method + M_FLAGS, (flags & ~COMPILED_FLAG).to_bytes(4, "little"))]
-    result = dict(classes=len(classes), compiled=len(compiled),
-                  deopted=len(plan) // 4, skipped=len(compiled) - len(plan) // 4)
+        for address, _ in _class_methods(rt, klass):
+            if rt.process.ptr(address + M_CODE):
+                compiled += 1
     if apply:
-        handle = _open_writer(pid)
-        try:
-            for address, data in plan:
-                _write_at(handle, address, data)
-        finally:
-            w.k32.CloseHandle(handle)
-    return result
+        raise RuntimeError(DEOPT_UNAVAILABLE)
+    return dict(classes=len(classes), compiled=compiled, deopted=0, skipped=compiled,
+                supported=False, reason=DEOPT_UNAVAILABLE)
 
 
 def _open_writer(pid):
@@ -264,31 +184,28 @@ def _open_writer(pid):
 
 def _write_at(handle, address, data):
     old = w.W.DWORD(0)
-    w.k32.VirtualProtectEx(handle, address, len(data), PAGE_READWRITE, C.byref(old))
-    n = C.c_size_t(0)
-    ok = w.k32.WriteProcessMemory(handle, address, data, len(data), C.byref(n))
-    restore = w.W.DWORD(0)
-    w.k32.VirtualProtectEx(handle, address, len(data), old.value, C.byref(restore))
-    if not ok or n.value != len(data):
+    if not w.k32.VirtualProtectEx(handle, address, len(data), PAGE_READWRITE, C.byref(old)):
         raise C.WinError(C.get_last_error())
+    try:
+        n = C.c_size_t(0)
+        ok = w.k32.WriteProcessMemory(handle, address, data, len(data), C.byref(n))
+        error = C.get_last_error()
+        if not ok:
+            raise C.WinError(error)
+        if n.value != len(data):
+            raise OSError(f"short process write at {address:#x}: {n.value}/{len(data)} bytes")
+    finally:
+        restored = w.W.DWORD(0)
+        if not w.k32.VirtualProtectEx(handle, address, len(data), old.value, C.byref(restored)):
+            raise C.WinError(C.get_last_error())
+    return n.value
 
 
-def deopt_plan(rt, cname, found):
-    """Field writes that turn a compiled method back to interpreted (and let the
-    JIT recompile it from the current bytecode via normal invocation counting)."""
-    p = rt.process
-    method = found["method"]
-    i2i = p.ptr(method + M_I2I)
-    c2i = find_sibling_c2i(rt, cname, found["descriptor"], method)
-    if c2i is None:
-        raise LookupError(f"no interpreted sibling for descriptor {found['descriptor']}")
-    flags = p.u32(method + M_FLAGS)
-    # Point entries at the interpreter first, then drop _code: callers always
-    # reach valid code (the old nmethod stays in the code cache, just orphaned).
-    return [(method + M_FROM_INTERP, i2i.to_bytes(8, "little")),
-            (method + M_FROM_COMP, c2i.to_bytes(8, "little")),
-            (method + M_CODE, bytes(8)),
-            (method + M_FLAGS, (flags & ~COMPILED_FLAG).to_bytes(4, "little"))]
+def deopt_plan(rt, cname, found, *, apply=False):
+    """No entry or access-flag writes: compiled targets need real VM deoptimization."""
+    if apply and rt.process.ptr(found["method"] + M_CODE):
+        raise RuntimeError(DEOPT_UNAVAILABLE)
+    return []
 
 
 PROCESS_VM_WRITE = 0x0020
@@ -310,25 +227,11 @@ def _write_api():
 
 def write_memory(pid, address, data):
     """Write to another process; returns bytes written. Needs VM_WRITE|OPERATION."""
-    k32 = _write_api()
-    w.enable_debug_privilege()
-    handle = k32.OpenProcess(PROCESS_VM_WRITE | PROCESS_VM_OPERATION
-                             | w.PROCESS_QUERY_INFORMATION, False, pid)
-    if not handle:
-        raise C.WinError(C.get_last_error())
+    handle = _open_writer(pid)
     try:
-        old = w.W.DWORD(0)
-        if not k32.VirtualProtectEx(handle, address, len(data), PAGE_READWRITE, C.byref(old)):
-            raise C.WinError(C.get_last_error())
-        n = C.c_size_t(0)
-        ok = k32.WriteProcessMemory(handle, address, data, len(data), C.byref(n))
-        restore = w.W.DWORD(0)
-        k32.VirtualProtectEx(handle, address, len(data), old.value, C.byref(restore))
-        if not ok or n.value != len(data):
-            raise C.WinError(C.get_last_error())
-        return n.value
+        return _write_at(handle, address, data)
     finally:
-        k32.CloseHandle(handle)
+        w.k32.CloseHandle(handle)
 
 
 # Standard bodies with no constant-pool references, keyed by return descriptor.
@@ -345,9 +248,9 @@ def main():
     parser.add_argument("--descriptor")
     parser.add_argument("--return-const", type=float)  # constant to return
     parser.add_argument("--println", help="replace a void method with println of an existing literal")
-    parser.add_argument("--deopt", action="store_true", help="force the method back to interpreted")
+    parser.add_argument("--deopt", action="store_true", help="report whether VM deoptimization is required")
     parser.add_argument("--deopt-prefix", action="append", default=[],
-                        help="deopt all compiled methods in classes under this prefix (repeatable)")
+                        help="report compiled methods under this prefix; apply is unsupported (repeatable)")
     parser.add_argument("--apply", action="store_true", help="WRITE to the live process")
     parser.add_argument("--backup", type=Path, help="where to save original bytes (json)")
     parser.add_argument("--self-test", action="store_true")
@@ -368,7 +271,7 @@ def main():
         else:
             raise AssertionError("expected overflow error")
         suite = unittest.defaultTestLoader.discover(
-            str(Path(__file__).resolve().parents[1] / "tests"), pattern="test_live_patch.py")
+            str(Path(__file__).resolve().parents[1] / "tests"), pattern="test_live_patch*.py")
         if not unittest.TextTestRunner().run(suite).wasSuccessful():
             raise AssertionError("live CP self-test failed")
         print("self-test passed")
@@ -387,7 +290,7 @@ def main():
         result["applied"] = args.apply
         print(json.dumps(result, indent=2))
         if not args.apply:
-            print("\nDRY-RUN: nothing written. Re-run with --apply to deopt.")
+            print("\nREAD-ONLY: " + DEOPT_UNAVAILABLE)
         return
     if not all((args.cname, args.method, args.descriptor)):
         parser.error("--class, --method, --descriptor required")
@@ -425,13 +328,20 @@ def main():
                           patch_decodes_to=decoded.hex())
             writes.append((found["bytecode"], patch))
         if args.deopt:
-            plan = deopt_plan(rt, args.cname, found)
+            plan = deopt_plan(rt, args.cname, found, apply=args.apply)
             report["deopt_writes"] = [(hex(a), v.hex()) for a, v in plan]
+            report["deopt_required"] = bool(process.ptr(found["method"] + M_CODE))
+            report["deopt_supported"] = False
+            report["deopt_reason"] = DEOPT_UNAVAILABLE
             writes += plan
         report["writes"] = [dict(address=hex(a), original=process.read(a, len(v)).hex(), patch=v.hex())
                             for a, v in writes]
         print(json.dumps(report, indent=2))
+        if args.apply and writes and process.ptr(found["method"] + M_CODE):
+            raise RuntimeError("compiled method cannot be patched: " + DEOPT_UNAVAILABLE)
         if not writes:
+            if args.deopt:
+                return
             parser.error("nothing to do: pass --println, --return-const and/or --deopt")
         if not args.apply:
             print("\nDRY-RUN: nothing written. Re-run with --apply to write.")
