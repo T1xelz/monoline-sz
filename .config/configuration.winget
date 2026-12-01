@@ -1,0 +1,87 @@
+# Every system tool the project needs. Install or update all of them with:
+#   winget configure -f .config/configuration.winget
+# Check what is missing without installing anything:
+#   winget configure test -f .config/configuration.winget
+# What each tool is for: docs/setup.md
+# allowPrerelease applies to winget's own DSC modules, not to the tools: the tools are stable releases.
+# yaml-language-server: $schema=https://aka.ms/configuration-dsc-schema/0.2
+properties:
+  configurationVersion: 0.2.0
+  resources:
+    - resource: Microsoft.WinGet.DSC/WinGetPackage
+      id: git
+      directives:
+        description: Git
+        allowPrerelease: true
+      settings:
+        id: Git.Git
+        source: winget
+
+    - resource: Microsoft.WinGet.DSC/WinGetPackage
+      id: uv
+      directives:
+        description: uv (installs Python and Python packages)
+        allowPrerelease: true
+      settings:
+        id: astral-sh.uv
+        source: winget
+
+    - resource: Microsoft.WinGet.DSC/WinGetPackage
+      id: rustup
+      directives:
+        description: rustup (installs Rust)
+        allowPrerelease: true
+      settings:
+        id: Rustlang.Rustup
+        source: winget
+
+    - resource: Microsoft.WinGet.DSC/WinGetPackage
+      id: jdk
+      directives:
+        description: JDK 25 (Eclipse Temurin)
+        allowPrerelease: true
+      settings:
+        id: EclipseAdoptium.Temurin.25.JDK
+        source: winget
+
+    - resource: Microsoft.WinGet.DSC/WinGetPackage
+      id: cmake
+      directives:
+        description: CMake
+        allowPrerelease: true
+      settings:
+        id: Kitware.CMake
+        source: winget
+
+    - resource: Microsoft.WinGet.DSC/WinGetPackage
+      id: ninja
+      directives:
+        description: Ninja
+        allowPrerelease: true
+      settings:
+        id: Ninja-build.Ninja
+        source: winget
+
+    - resource: Microsoft.WinGet.DSC/WinGetPackage
+      id: visual-studio
+      directives:
+        description: Visual Studio 2026 Community
+        allowPrerelease: true
+      settings:
+        id: Microsoft.VisualStudio.Community
+        source: winget
+
+    # MSVC compiler and Windows SDK: needed by C++ and by Rust (the MSVC linker).
+    - resource: Microsoft.VisualStudio.DSC/VSComponents
+      id: visual-studio-cpp
+      dependsOn:
+        - visual-studio
+      directives:
+        description: Visual Studio workload "Desktop development with C++"
+        allowPrerelease: true
+      settings:
+        productId: Microsoft.VisualStudio.Product.Community
+        channelId: VisualStudio.18.Release
+        includeRecommended: true
+        components:
+          - Microsoft.VisualStudio.Workload.NativeDesktop

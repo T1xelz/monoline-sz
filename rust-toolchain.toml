@@ -1,0 +1,6 @@
+# rustup reads this file and installs this toolchain on the first cargo call.
+[toolchain]
+channel = "stable"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
+targets = ["x86_64-pc-windows-msvc"]
