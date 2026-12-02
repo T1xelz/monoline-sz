@@ -96,7 +96,7 @@ Cargo.toml                 общий workspace всех Rust-крейтов
 crates/
   sz-archive/              библиотека: формат архива STALZONE
   sz-process/              библиотека: найти процесс игры, модуль jvm.dll, читать память
-  sz-cli/                  программа sz: sz decode (готово), sz tables
+  sz-cli/                  программа sz: sz decode, sz tables
   sz-python/               Python-модуль sz (тонкая обёртка)
 data/
   jvm-tables.json          таблицы jvm.dll (снимает инструмент)
@@ -105,7 +105,7 @@ analysis/                  Python-проект для анализа (uv), по�
   migration/               сверка нового кода со старым (ветка master)
 ```
 
-Файлы (готово: библиотека, `sz decode` и Python-модуль; ещё нет `sz tables` и чтения процесса):
+Файлы (готово всё, кроме `sz tables find`):
 
 ```
 crates/sz-archive/src/
@@ -122,15 +122,18 @@ crates/sz-archive/src/
     attributes.rs          атрибуты полей, методов, класса и Code
     annotations.rs         аннотации
   families.rs              семейства классов: варианты X_$$ext$N
+crates/sz-process/src/
+  lib.rs                   общий интерфейс Memory: байты по смещению от начала jvm.dll
+  dump.rs                  дамп jvm.dll в формате PE
+  live.rs                  модуль в запущенном процессе, только чтение (единственный unsafe)
 crates/sz-cli/src/
   main.rs                  команды sz
   decode.rs                sz decode
+  tables.rs                sz tables status / check / snapshot
 crates/sz-python/
   src/lib.rs               классы модуля: Build, Archive, Record, Class
   python/sz/               пакет: archive.py, типы _native.pyi
 ```
-
-`sz-process`, `sz-cli` и `sz-python` — по 1–2 файла.
 
 ## Таблицы
 
@@ -143,16 +146,18 @@ crates/sz-python/
 адресам внутри `jvm.dll`, а адреса и часть констант декодера были зашиты в
 Python-код. Новый `jvm.dll` означал правку кода.
 
-### Как будет
+### Как устроено сейчас
 
 1. **Адреса — в данных, а не в коде.** Для каждой сборки `jvm.dll` в
-   `data/jvm-tables.json` хранятся и сами таблицы, и где они лежат (смещения от
-   начала `jvm.dll`, ширина и сдвиг каждой подстановки). Туда же переезжают
-   константы декодера, которые зависят от сборки. Новый `jvm.dll` — это новая
-   запись в данных, а не правка кода.
-2. **Проверка на настоящих записях.** Снятые таблицы проверяются сразу:
-   расшифровываем и переводим пробные записи архива. Если проходит меньше 90 %,
-   таблицы не сохраняются и инструмент говорит, что не сошлось.
+   `data/jvm-tables.json` хранятся и сами таблицы, и где они лежат
+   (`locations`: смещение каждой таблицы от начала `jvm.dll`). Константы
+   декодера, которые зависят от сборки, лежат в `data/formats/<sha256>.toml`.
+   Новый `jvm.dll` — это новые данные, а не правка кода.
+2. **Проверка на настоящих записях.** Снятые таблицы проверяются сразу: все
+   записи `classes.jar` расшифровываются и переводятся. Если проходит меньше
+   90 %, таблицы не сохраняются и команда говорит, что не сошлось. Остальные
+   записи — варианты семейств (у них другой IV) и один блоб, поэтому 100 % не
+   бывает.
 3. **Поиск для новой сборки (позже).** Таблицы узнаются по свойствам: S-box и
    обратный S-box взаимно обратны, таблицы логарифмов и степеней в поле GF(2⁸)
    согласованы, подстановки парсера — перестановки 256 байт. Инструмент ищет в
@@ -184,24 +189,25 @@ sz tables status                 какой jvm.dll установлен, ест
 sz tables check                  проверить сохранённые таблицы на записях клиента
 sz tables snapshot               снять из запущенной игры, проверить, сохранить
 sz tables snapshot --dump FILE   то же из сохранённого дампа jvm.dll
+sz tables snapshot --dry-run     проверить, но не сохранять
 sz tables find [--dump FILE]     (позже) найти таблицы для новой сборки jvm.dll
 ```
 
-### Из Python
+У всех команд `--game <клиент>\bin_global` (или `SZ_GAME`). Процесс игры
+ищется по имени `stalzonew.exe` (`--process`, `--pid`).
 
-```python
-from sz import archive, process
+Последний прогон (2026-12-02, `jvm.dll` 39719e60…):
 
-tables = archive.Tables.load("data/jvm-tables.json")      # сохранённые, без игры
+| Команда | Результат |
+|---|---|
+| `status` | таблицы и формат сохранены, адреса всех 17 таблиц известны |
+| `check` | 62 425 из 62 656 записей `classes.jar` восстанавливаются |
+| `snapshot --dump vid-work/out/jvm.vid.dll` | 17 таблиц прочитаны, совпадают с сохранёнными |
+| `snapshot --dry-run` при запущенной игре | 17 таблиц прочитаны из процесса, совпадают с сохранёнными |
 
-jvm = process.Dump(r"...\jvm-dump.dll")                    # или process.find("stalzone").module("jvm.dll")
-tables = archive.Tables.snapshot(jvm)                      # снять и проверить, без сохранения
-tables.save("data/jvm-tables.json")
-jvm.read(0x333DE00, 16)                                    # любые байты для своего анализа
-```
-
-`sz-process` — минимальное чтение памяти: процесс, модуль, дамп. Оно нужно
-здесь, а потом станет основой шага 5 (чтение и правка живой игры).
+`sz-process` — минимальное чтение памяти: процесс, модуль, дамп. Оно станет
+основой шага 5 (чтение и правка живой игры). Из Python оно будет доступно как
+`sz.process` вместе с шагом 5.
 
 ## Принципы
 
@@ -243,7 +249,7 @@ Python 3.12+, поэтому одна сборка работает на люб�
 | [rayon](https://github.com/rayon-rs/rayon) | 1.12 | обработка записей на всех ядрах |
 | [indicatif](https://github.com/console-rs/indicatif) | 0.18 | прогресс в CLI |
 | [pyo3](https://github.com/PyO3/pyo3) | 0.30 | Python-модуль `sz`, stable ABI 3.12+ |
-| [windows](https://github.com/microsoft/windows-rs) | 0.101 | WinAPI для `sz-process`: процессы, модули, чтение памяти |
+| [windows-sys](https://github.com/microsoft/windows-rs) | 0.101 | WinAPI для `sz-process`: процессы, модули, чтение памяти. Сырые вызовы без обёрток: их всего пять, и все в одном файле `live.rs` |
 
 Для тестов:
 

@@ -20,7 +20,6 @@ use anyhow::{Context, Result, bail};
 use indicatif::{ProgressBar, ProgressStyle};
 use rayon::prelude::*;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use sz_archive::container::is_record_name;
 use sz_archive::families::{self, Family, VARIANTS};
 use sz_archive::record::restore;
@@ -96,7 +95,7 @@ struct FamilyReport {
 
 pub fn run(arguments: &Arguments) -> Result<()> {
     let jvm = arguments.game.join("win64/java/bin/server/jvm.dll");
-    let jvm_sha256 = sha256_file(&jvm)?;
+    let jvm_sha256 = crate::sha256_file(&jvm)?;
 
     let tables = Tables::load(&arguments.data.join("jvm-tables.json"), &jvm_sha256)?;
     let format = Format::load(&arguments.data.join("formats"), &jvm_sha256)?;
@@ -391,9 +390,4 @@ fn progress(length: usize, path: &Path) -> ProgressBar {
             .unwrap_or_default(),
     );
     bar
-}
-
-fn sha256_file(path: &Path) -> Result<String> {
-    let data = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
-    Ok(hex::encode(Sha256::digest(&data)))
 }
