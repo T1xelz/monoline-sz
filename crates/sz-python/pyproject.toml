@@ -1,0 +1,26 @@
+# Python package `sz`, built from Rust with maturin.
+# analysis/ depends on it; `uv sync` there rebuilds it when the Rust code changes.
+
+[build-system]
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
+
+[project]
+name = "sz"
+version = "0.1.0"
+description = "The project's Rust libraries for Python analysis scripts"
+requires-python = ">=3.12"
+
+[tool.maturin]
+module-name = "sz._native"
+python-source = "python"
+features = ["pyo3/extension-module"]
+
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "src/**/*.rs" },
+    { file = "python/**/*.py" },
+    { file = "../sz-archive/src/**/*.rs" },
+]

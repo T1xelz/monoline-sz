@@ -105,7 +105,7 @@ analysis/                  Python-проект для анализа (uv), по�
   migration/               сверка нового кода со старым (ветка master)
 ```
 
-Файлы (готово: библиотека и `sz decode`; ещё нет Python-модуля, `sz tables` и чтения процесса):
+Файлы (готово: библиотека, `sz decode` и Python-модуль; ещё нет `sz tables` и чтения процесса):
 
 ```
 crates/sz-archive/src/
@@ -125,6 +125,9 @@ crates/sz-archive/src/
 crates/sz-cli/src/
   main.rs                  команды sz
   decode.rs                sz decode
+crates/sz-python/
+  src/lib.rs               классы модуля: Build, Archive, Record, Class
+  python/sz/               пакет: archive.py, типы _native.pyi
 ```
 
 `sz-process`, `sz-cli` и `sz-python` — по 1–2 файла.
@@ -216,22 +219,14 @@ jvm.read(0x333DE00, 16)                                    # любые байт
 
 ## Связь с Python
 
-Один пакет `sz` на весь проект, собирается из Rust через
+Один пакет `sz` на весь проект, собирается из Rust (`crates/sz-python`) через
 [PyO3](https://github.com/PyO3/pyo3) и [maturin](https://github.com/PyO3/maturin).
-В `analysis/pyproject.toml` он подключён как локальная зависимость: `uv sync`
-сам пересобирает его из Rust. Потом в нём появятся и другие модули, например
-`sz.jvm` для чтения живой игры.
+Python-проект `analysis/` подключает его как локальную зависимость, и `uv sync`
+сам пересобирает его, когда меняется Rust-код. Модуль собирается под stable ABI
+Python 3.12+, поэтому одна сборка работает на любой версии от 3.12. Потом в нём
+появятся и другие модули, например `sz.jvm` для чтения живой игры.
 
-```python
-from sz import archive
-
-tables = archive.Tables.load("data/jvm-tables.json")
-jar = archive.open(r"...\classes.jar", tables)
-record = jar.record("net/minecraft/client/Minecraft")
-record.stream        # после шифра
-record.scalars       # после второго слоя
-record.to_class()    # готовый .class
-```
+Как пользоваться: [analysis/README.md](../analysis/README.md).
 
 ## Библиотеки
 
@@ -247,7 +242,7 @@ record.to_class()    # готовый .class
 | [clap](https://github.com/clap-rs/clap) | 4.6 | команды и аргументы `sz` |
 | [rayon](https://github.com/rayon-rs/rayon) | 1.12 | обработка записей на всех ядрах |
 | [indicatif](https://github.com/console-rs/indicatif) | 0.18 | прогресс в CLI |
-| [pyo3](https://github.com/PyO3/pyo3) | 0.30 | Python-модуль `sz` |
+| [pyo3](https://github.com/PyO3/pyo3) | 0.30 | Python-модуль `sz`, stable ABI 3.12+ |
 | [windows](https://github.com/microsoft/windows-rs) | 0.101 | WinAPI для `sz-process`: процессы, модули, чтение памяти |
 
 Для тестов:

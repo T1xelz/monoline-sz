@@ -1,0 +1,25 @@
+# Python analysis scripts. Python is only for analysis: emulation, disassembly,
+# one-off research. `uv sync` here installs Python (version in /.python-version),
+# the libraries below and the project's own module `sz`, built from Rust.
+
+[project]
+name = "sz-analysis"
+version = "0.1.0"
+requires-python = ">=3.15"
+dependencies = [
+    "sz",
+    "capstone>=5.0.9",
+    "unicorn>=2.1.4",
+]
+
+[dependency-groups]
+dev = ["pytest>=9.2.0"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+sz = { path = "../crates/sz-python", editable = true }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

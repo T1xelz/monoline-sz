@@ -4,7 +4,8 @@ build/
 out/
 .venv/
 __pycache__/
-*.py[cod]
+*.py[co]
+*.pyd
 .gradle/
 .kotlin/
 *.log
