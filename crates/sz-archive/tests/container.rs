@@ -68,7 +68,7 @@ fn jar_entries_and_records_are_read() {
 fn missing_entries_and_garbage_are_reported() {
     let cipher = cipher();
     let container =
-        Container::from_bytes(small_jar(&cipher, &[0xe6, 0x29, 0, 0, 0, 0, 0x41, 0x12])).unwrap();
+        Container::from_bytes(small_jar(&cipher, &[0xe6, 0x29, 0, 0, 0, 0, 0, 0])).unwrap();
 
     assert!(matches!(container.read("absent"), Err(Error::MissingEntry(name)) if name == "absent"));
     assert!(matches!(
@@ -115,10 +115,7 @@ fn decrypt_all(cipher: &Cipher, path: &Path) -> (usize, usize) {
         let iv = Cipher::iv(&name).unwrap();
 
         match container.read_record(cipher, &name, &iv) {
-            Ok(record) => {
-                record.constant_pool_count().unwrap();
-                decrypted += 1;
-            }
+            Ok(_) => decrypted += 1,
             Err(Error::RecordHeader | Error::RecordLength(_)) => failed += 1,
             Err(error) => panic!("{}: {name}: {error}", path.display()),
         }

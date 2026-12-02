@@ -68,23 +68,29 @@ crates/
   sz-process/              библиотека: найти процесс игры, модуль jvm.dll, читать память
   sz-cli/                  программа sz: sz decode, sz tables
   sz-python/               Python-модуль sz (тонкая обёртка)
-data/jvm-tables.json
+data/
+  jvm-tables.json          таблицы jvm.dll (снимает инструмент)
+  formats/<sha256>.toml    описание формата записей, см. record-format.md
 analysis/                  Python-проект для анализа (uv), подключает sz
+  migration/               сверка нового кода со старым (ветка master)
 ```
 
-Файлы библиотеки. Каждый файл — одна тема, размер оценён по старому коду:
+Файлы библиотеки (готово: всё, кроме Python-обёртки, CLI и чтения процесса):
 
 ```
 crates/sz-archive/src/
-  lib.rs            ~50    что библиотека умеет, публичные типы
-  tables.rs         ~150   таблицы jvm.dll: загрузка из JSON, проверка
-  cipher.rs         ~250   шифр записи и второй слой (скаляры), в обе стороны
-  container.rs      ~250   jar и jimage, имена записей md5(имя + соль)
+  lib.rs                   что библиотека умеет, общий тип ошибок
+  tables.rs                таблицы jvm.dll: загрузка из JSON, проверка
+  cipher.rs                шифр записи и второй слой (скаляры), в обе стороны
+  container.rs             jar и jimage, имена записей md5(имя + соль)
   record/
-    mod.rs          ~250   запись → .class: заголовок, поля, методы, сборка файла
-    pool.rs         ~300   constant pool: чтение своих тегов, перевод в стандартные
-    code.rs         ~500   байткод: опкоды, переходы, switch, пересчёт смещений
-    attributes.rs   ~450   атрибуты: аннотации, StackMapTable, остальные
+    mod.rs                 запись → .class: заголовок, поля, методы, сборка файла
+    format.rs              описание формата из data/formats/*.toml
+    formula.rs             формулы описания формата
+    pool.rs                constant pool: свои теги → стандартные
+    code.rs                байткод: опкоды, переходы, switch, преобразования чисел
+    attributes.rs          атрибуты полей, методов, класса и Code
+    annotations.rs         аннотации
 ```
 
 `sz-process`, `sz-cli` и `sz-python` — по 1–2 файла.
@@ -232,7 +238,7 @@ record.to_class()    # готовый .class
 - **тесты на настоящем клиенте** запускаются, только если задан путь к игре, и
   побайтно сравнивают результат со старой сборкой.
 
-Тест на клиенте:
+Тест расшифровки на клиенте:
 
 ```powershell
 $env:SZ_GAME = "C:\Program Files (x86)\Steam\steamapps\common\STALZONE\bin_global"
@@ -242,6 +248,19 @@ cargo test --release -p sz-archive --test container -- --ignored --nocapture
 Последний прогон (2026-12-02, `jvm.dll` 39719e60…): `classes.jar` — 62 425
 записей расшифровано, 231 не своего имени (230 вариантов семейств и 1 блоб);
 `libs.jar` — 20 128; `lib/modules` — 17 332. Всё за 3,7 с в одном потоке.
+
+Тест перевода записей сравнивает SHA-256 каждого восстановленного класса с
+эталоном старого декодера. Эталон делает
+[`analysis/migration/make_reference.py`](../analysis/migration/README.md):
+
+```powershell
+$env:SZ_REFERENCE = "<reference.tsv>"
+cargo test --release -p sz-archive --test record -- --ignored --nocapture
+```
+
+Последний прогон (2026-12-02, тот же клиент): совпали все 100 115 классов —
+`classes.jar` 62 655 (с 230 вариантами семейств), `libs.jar` 20 128,
+`lib/modules` 17 332, за 9 с в одном потоке.
 
 ## Индекс имён классов (блоб с hex-именем)
 

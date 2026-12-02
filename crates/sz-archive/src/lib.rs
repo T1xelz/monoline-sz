@@ -8,13 +8,16 @@
 //! - [`tables`]: the tables of one `jvm.dll` build, loaded from `data/jvm-tables.json`.
 //! - [`cipher`]: the record cipher and the scalar layer, in both directions.
 //! - [`container`]: jar and jimage archives that hold the records.
+//! - [`record`]: a decrypted record into a standard class file, with the format of the build.
 
 pub mod cipher;
 pub mod container;
+pub mod record;
 pub mod tables;
 
 pub use cipher::{Cipher, Record};
 pub use container::Container;
+pub use record::{Class, Format};
 pub use tables::Tables;
 
 use std::path::PathBuf;
@@ -58,8 +61,11 @@ pub enum Error {
     #[error("record has no complete E629 class header")]
     RecordHeader,
 
-    #[error("record header has an invalid constant pool count {0:#x}")]
-    PoolCount(u16),
+    #[error("format {name}: {problem}")]
+    InvalidFormat { name: String, problem: String },
+
+    #[error("record: {0}")]
+    Record(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

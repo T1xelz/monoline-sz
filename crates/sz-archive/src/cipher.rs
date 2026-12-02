@@ -309,25 +309,6 @@ impl Cipher {
     }
 }
 
-impl Record {
-    /// `constant_pool_count` of the class file, stored in the header as `count + 0x4111`.
-    ///
-    /// # Errors
-    ///
-    /// The header is too short or the stored count is out of range.
-    pub fn constant_pool_count(&self) -> Result<u16> {
-        if self.scalars.len() < 8 || !self.scalars.starts_with(&RECORD_MAGIC) {
-            return Err(Error::RecordHeader);
-        }
-
-        let stored = u16::from_be_bytes([self.scalars[6], self.scalars[7]]);
-        match stored.checked_sub(0x4111) {
-            Some(count) if count >= 1 => Ok(count),
-            _ => Err(Error::PoolCount(stored)),
-        }
-    }
-}
-
 // ---------------------------------------------------------------- key schedule
 
 /// AES-style key expansion with the game's S-box: one 16-byte key per round.

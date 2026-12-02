@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 use proptest::prelude::*;
-use sz_archive::{Cipher, Error, Record, Tables};
+use sz_archive::{Cipher, Error, Tables};
 
 const JVM_SHA256: &str = "39719e60586819b11dee9dc04ed64077da8f7d09ad1025a0b148d7b9f78a44cb";
 
@@ -86,20 +86,6 @@ fn encode_and_encrypt_match_python() {
 
     let record = cipher.decrypt_record(&encrypted, &iv).unwrap();
     assert_eq!(&record.scalars[..scalars.len()], scalars.as_slice());
-}
-
-#[test]
-fn constant_pool_count_is_read_from_the_header() {
-    let record = |count: [u8; 2]| Record {
-        stream: Vec::new(),
-        scalars: vec![0xe6, 0x29, 0, 0, 0, 0, count[0], count[1]],
-    };
-
-    assert_eq!(record([0x41, 0x12]).constant_pool_count().unwrap(), 1);
-    assert!(matches!(
-        record([0x41, 0x11]).constant_pool_count(),
-        Err(Error::PoolCount(0x4111))
-    ));
 }
 
 #[test]
