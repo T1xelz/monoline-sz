@@ -33,19 +33,19 @@ use zip::{CompressionMethod, DateTime};
 pub struct Arguments {
     /// Client folder that holds classes.jar (bin_global or bin_ru).
     #[arg(long, env = "SZ_GAME")]
-    game: PathBuf,
+    pub game: PathBuf,
 
     /// Output folder.
     #[arg(long, default_value = "out/decode")]
-    out: PathBuf,
+    pub out: PathBuf,
 
     /// Project data folder with jvm-tables.json and formats/.
     #[arg(long, env = "SZ_DATA", default_value = "data")]
-    data: PathBuf,
+    pub data: PathBuf,
 
     /// Variant of every class family that goes into classes.jar.
     #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..10))]
-    variant: u8,
+    pub variant: u8,
 }
 
 /// Class or resource name → bytes.

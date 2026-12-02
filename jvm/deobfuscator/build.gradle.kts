@@ -14,6 +14,7 @@ java {
 dependencies {
     implementation(libs.narumi.impl)
     implementation(libs.narumi.transformers)
+    implementation(libs.vineflower)
 
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)

@@ -13,7 +13,10 @@
 //! 2. `check`: structure checks of the base jar alone and with each variant;
 //! 3. `transform`: narumi, strings.dat inlined and flow cleaned, on the base jar
 //!    with libs.jar and jdk.jar as libraries, and on each variant with the base
-//!    jar (without the family classes) added.
+//!    jar (without the family classes) added;
+//! 4. final checks: `check` again on the results, no constant-index string table
+//!    read left, and `verify`: every class linked in `HotSpot`, the largest
+//!    classes decompiled with Vineflower.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -37,20 +40,22 @@ const VARIANTS: usize = 10;
 pub struct Arguments {
     /// Output folder of sz decode.
     #[arg(long, default_value = "out/decode")]
-    input: PathBuf,
+    pub input: PathBuf,
 
     /// Output folder.
     #[arg(long, default_value = "out/deobfuscate")]
-    out: PathBuf,
+    pub out: PathBuf,
 
     /// Launcher of the Java tool, made by `gradlew installDist` in jvm/.
-    #[arg(
-        long,
-        env = "SZ_DEOBFUSCATOR",
-        default_value = "jvm/deobfuscator/build/install/sz-deobfuscator/bin/sz-deobfuscator.bat"
-    )]
-    tool: PathBuf,
+    #[arg(long, env = "SZ_DEOBFUSCATOR", default_value = TOOL)]
+    pub tool: PathBuf,
 }
+
+/// Where `gradlew installDist` puts the launcher of the Java tool.
+pub const TOOL: &str = "jvm/deobfuscator/build/install/sz-deobfuscator/bin/sz-deobfuscator.bat";
+
+/// Largest classes of the base jar decompiled as a smoke test.
+const DECOMPILE_SAMPLE: usize = 3;
 
 /// The JSON line `sz-deobfuscator fix` prints.
 #[derive(Debug, Deserialize, Serialize)]
@@ -109,11 +114,40 @@ struct RemainingReads {
     all: usize,
 }
 
+/// The JSON line `sz-deobfuscator verify` prints.
+#[derive(Debug, Deserialize, Serialize)]
+struct VerifyReport {
+    classes: usize,
+    linked: usize,
+
+    /// Classes no jar holds (server classes), and how many classes need them.
+    absent_classes: usize,
+    needing_absent: usize,
+    absent_sample: Vec<Absent>,
+
+    decompiled: Vec<Decompiled>,
+    problems: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct Absent {
+    class: String,
+    needed_by: usize,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct Decompiled {
+    class: String,
+    characters: usize,
+}
+
 #[derive(Default, Serialize)]
 struct Report {
     fix: BTreeMap<String, FixReport>,
     check: Option<CheckReport>,
     transform: BTreeMap<String, TransformReport>,
+    final_check: Option<CheckReport>,
+    verify: BTreeMap<String, VerifyReport>,
 }
 
 /// Where everything goes in the output folder.
@@ -183,24 +217,8 @@ fn steps(
     }
 
     // 2. check the base jar alone and with each variant in place.
-    let mut check_arguments: Vec<OsString> =
-        vec!["check".into(), layout.fixed("classes.jar").into()];
-    for jar in &jars[1..] {
-        check_arguments.push("--variant".into());
-        check_arguments.push(layout.fixed(jar).into());
-    }
-    let (_, check): (bool, CheckReport) = run_tool(tool, &check_arguments, None)?;
-    let problem_count: usize = check.problems.values().map(Vec::len).sum();
-    println!(
-        "check: {} classes and {} variant classes, {problem_count} problems",
-        check.classes, check.variant_classes
-    );
-
-    let problems = summarize(&check.problems);
-    report.check = Some(check);
-    if problem_count > 0 {
-        bail!("structure checks failed:\n{problems}");
-    }
+    let fixed: Vec<PathBuf> = jars.iter().map(|jar| layout.fixed(jar)).collect();
+    report.check = Some(check("check", tool, &fixed)?);
 
     // 3. transform the base jar, then every variant with the base jar as a library.
     let libraries = [
@@ -239,7 +257,105 @@ fn steps(
         report.transform.insert(jar.clone(), variant);
     }
 
+    // 4. final checks: structure again, no string table read left, HotSpot and Vineflower.
+    let results: Vec<PathBuf> = jars.iter().map(|jar| arguments.out.join(jar)).collect();
+    report.final_check = Some(check("final check", tool, &results)?);
+
+    let left: Vec<String> = report
+        .transform
+        .iter()
+        .filter(|(_, transform)| transform.reads_after.constant > 0)
+        .map(|(jar, transform)| format!("{jar}: {}", transform.reads_after.constant))
+        .collect();
+    if !left.is_empty() {
+        bail!(
+            "constant-index string table reads are left: {}",
+            left.join(", ")
+        );
+    }
+
+    let base = verify(
+        tool,
+        "classes.jar",
+        &results[0],
+        &libraries,
+        DECOMPILE_SAMPLE,
+    )?;
+    report.verify.insert("classes.jar".to_owned(), base);
+
+    // A variant comes first on the class path, so it replaces the base copy of its classes.
+    let variant_classpath = [
+        results[0].clone(),
+        libraries[0].clone(),
+        libraries[1].clone(),
+    ];
+    for (jar, path) in jars[1..].iter().zip(&results[1..]) {
+        let variant = verify(tool, jar, path, &variant_classpath, 0)?;
+        report.verify.insert(jar.clone(), variant);
+    }
+
     Ok(())
+}
+
+/// Run `sz-deobfuscator check` on the base jar (first) and the variants; problems fail the run.
+fn check(label: &str, tool: &Path, jars: &[PathBuf]) -> Result<CheckReport> {
+    let mut arguments: Vec<OsString> = vec!["check".into(), jars[0].clone().into()];
+    for jar in &jars[1..] {
+        arguments.push("--variant".into());
+        arguments.push(jar.clone().into());
+    }
+
+    let (_, check): (bool, CheckReport) = run_tool(tool, &arguments, None)?;
+    let problem_count: usize = check.problems.values().map(Vec::len).sum();
+    println!(
+        "{label}: {} classes and {} variant classes, {problem_count} problems",
+        check.classes, check.variant_classes
+    );
+
+    if problem_count > 0 {
+        bail!("{label} found problems:\n{}", summarize(&check.problems));
+    }
+    Ok(check)
+}
+
+/// Run `sz-deobfuscator verify` on one jar; problems fail the run.
+fn verify(
+    tool: &Path,
+    name: &str,
+    jar: &Path,
+    classpath: &[PathBuf],
+    decompile: usize,
+) -> Result<VerifyReport> {
+    let mut arguments: Vec<OsString> = vec!["verify".into(), jar.into()];
+    for path in classpath {
+        arguments.push("--classpath".into());
+        arguments.push(path.into());
+    }
+    arguments.push("--decompile".into());
+    arguments.push(decompile.to_string().into());
+
+    let (success, report): (bool, VerifyReport) = run_tool(tool, &arguments, None)?;
+    println!(
+        "verify {name}: {} of {} classes linked, {} need {} classes the client does not ship, {} decompiled",
+        report.linked,
+        report.classes,
+        report.needing_absent,
+        report.absent_classes,
+        report.decompiled.len()
+    );
+
+    if !success || !report.problems.is_empty() {
+        bail!(
+            "verify found {} problems in {name}; first: {}",
+            report.problems.len(),
+            report
+                .problems
+                .first()
+                .map(String::as_str)
+                .unwrap_or_default()
+        );
+    }
+    Ok(report)
 }
 
 /// Run `sz-deobfuscator fix` on one jar; a class it cannot fix fails the run.

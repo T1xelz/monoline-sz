@@ -16,11 +16,14 @@ winget configure -f .config/configuration.winget
 ## Восстановить классы клиента
 
 ```powershell
-cargo run --release -p sz-cli -- decode --game "C:\Program Files (x86)\Steam\steamapps\common\STALZONE\bin_global"
+cd jvm; .\gradlew installDist; cd ..
+cargo run --release -p sz-cli -- build --game "C:\Program Files (x86)\Steam\steamapps\common\STALZONE\bin_global"
 ```
 
-Игра для этого не нужна. Что получается и как это устроено:
-[docs/archive-decoder.md](docs/archive-decoder.md).
+Первая команда собирает Java-часть (один раз), вторая — расшифровывает и
+деобфусцирует классы: результат в `out/deobfuscate`. Игра для этого не нужна.
+Как это устроено: [расшифровка](docs/archive-decoder.md),
+[деобфускация](docs/deobfuscation.md).
 
 Анализ на Python с модулем `sz`: [analysis/README.md](analysis/README.md).
 

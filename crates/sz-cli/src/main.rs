@@ -8,7 +8,7 @@ mod deobfuscate;
 mod tables;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -24,6 +24,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Steps 1 and 2: decode the client, then deobfuscate it.
+    Build(Build),
+
     /// Restore the client's classes into standard jars.
     Decode(decode::Arguments),
 
@@ -35,8 +38,32 @@ enum Command {
     Tables(tables::Command),
 }
 
+// The doc comments are the --help text, so they are plain words, not Markdown.
+#[allow(clippy::doc_markdown)]
+#[derive(clap::Args)]
+struct Build {
+    #[command(flatten)]
+    decode: decode::Arguments,
+
+    /// Output folder of step 2.
+    #[arg(long, default_value = "out/deobfuscate")]
+    deobfuscate_out: PathBuf,
+
+    /// Launcher of the Java tool, made by `gradlew installDist` in jvm/.
+    #[arg(long, env = "SZ_DEOBFUSCATOR", default_value = deobfuscate::TOOL)]
+    tool: PathBuf,
+}
+
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::Build(build) => {
+            decode::run(&build.decode)?;
+            deobfuscate::run(&deobfuscate::Arguments {
+                input: build.decode.out.clone(),
+                out: build.deobfuscate_out,
+                tool: build.tool,
+            })
+        }
         Command::Decode(arguments) => decode::run(&arguments),
         Command::Deobfuscate(arguments) => deobfuscate::run(&arguments),
         Command::Tables(command) => tables::run(&command),

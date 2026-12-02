@@ -17,8 +17,8 @@ GUI — окно поверх всего
 
 | # | Что | Язык | Зачем именно в этот момент | Старый код |
 |---|---|---|---|---|
-| 1 | Расшифровка архива классов и инструмент снятия таблиц | Rust | Вход всего проекта. Небольшая самодостаточная часть, результат проверяется побайтно со старой сборкой. На ней же устанавливается, как мы пишем и проверяем код. Схема: [archive-decoder.md](archive-decoder.md) | `class-repairing/szdeob/decoder`, `class-repairing/native/archive_cipher` |
-| 2 | Восстановление и деобфускация | Rust управляет, Java для плагинов narumi | Превращает расшифрованное в чистый `final.jar`. Сюда же переезжают JVM-исправления старой стадии 01: `castore`/`sastore` по типу массива и удаление защитных `nop`. Схема: [deobfuscation.md](deobfuscation.md) | `class-repairing/szdeob/stages`, `class-repairing/szdeob/java` |
+| 1 ✓ | Расшифровка архива классов и инструмент снятия таблиц | Rust | Вход всего проекта. Небольшая самодостаточная часть, результат проверяется побайтно со старой сборкой. На ней же устанавливается, как мы пишем и проверяем код. Схема: [archive-decoder.md](archive-decoder.md) | `class-repairing/szdeob/decoder`, `class-repairing/native/archive_cipher` |
+| 2 ✓ | Восстановление и деобфускация | Rust управляет, Java для плагинов narumi | Превращает расшифрованное в чистый `final.jar`. Сюда же переезжают JVM-исправления старой стадии 01: `castore`/`sastore` по типу массива и удаление защитных `nop`. Схема: [deobfuscation.md](deobfuscation.md) | `class-repairing/szdeob/stages`, `class-repairing/szdeob/java` |
 | 3 | remapper | Kotlin | Нужен `final.jar`, выдаёт mappings | `remapper` |
 | 4 | jvm-native | C++ | Нужны mappings | `jvm-native` |
 | 5 | Чтение и правка живой игры | Rust | Самая рискованная часть, делается на готовой основе | `jvm-tools` |
