@@ -7,11 +7,14 @@
 //!
 //! - [`tables`]: the tables of one `jvm.dll` build, loaded from `data/jvm-tables.json`.
 //! - [`cipher`]: the record cipher and the scalar layer, in both directions.
+//! - [`container`]: jar and jimage archives that hold the records.
 
 pub mod cipher;
+pub mod container;
 pub mod tables;
 
 pub use cipher::{Cipher, Record};
+pub use container::Container;
 pub use tables::Tables;
 
 use std::path::PathBuf;
@@ -39,6 +42,12 @@ pub enum Error {
 
     #[error("table {name}: {problem}")]
     InvalidTable { name: String, problem: String },
+
+    #[error("archive: {0}")]
+    Archive(String),
+
+    #[error("archive has no entry {0}")]
+    MissingEntry(String),
 
     #[error("record length {0} is not a positive multiple of 16")]
     RecordLength(usize),
