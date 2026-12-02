@@ -4,6 +4,7 @@
 //! the library and reports. Commands live in their own files.
 
 mod decode;
+mod deobfuscate;
 mod tables;
 
 use std::fs;
@@ -26,6 +27,9 @@ enum Command {
     /// Restore the client's classes into standard jars.
     Decode(decode::Arguments),
 
+    /// Step 2: fix and deobfuscate the jars of sz decode.
+    Deobfuscate(deobfuscate::Arguments),
+
     /// The tables of jvm.dll that decoding needs: status, check, snapshot.
     #[command(subcommand)]
     Tables(tables::Command),
@@ -34,6 +38,7 @@ enum Command {
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Decode(arguments) => decode::run(&arguments),
+        Command::Deobfuscate(arguments) => deobfuscate::run(&arguments),
         Command::Tables(command) => tables::run(&command),
     }
 }
