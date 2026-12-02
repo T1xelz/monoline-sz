@@ -2,24 +2,31 @@
 //!
 //! ```text
 //! <in>  = out/decode:       classes.jar, variants/<n>.jar, libs.jar, jdk.jar
-//! <out> = out/deobfuscate:  classes.jar, variants/<n>.jar, report.json
+//! <out> = out/deobfuscate:  classes.jar, variants/<n>.jar, report.json,
+//!                           logs/ (narumi), work/ (intermediate jars)
 //! ```
 //!
 //! The work is done by the Java tool `sz-deobfuscator` (`jvm/deobfuscator`);
 //! this command runs it and collects its reports. Done so far:
 //!
 //! 1. `fix`: castore/sastore by array type, nop padding removed, on every jar;
-//! 2. `check`: structure checks of the base jar alone and with each variant.
+//! 2. `check`: structure checks of the base jar alone and with each variant;
+//! 3. `transform`: narumi, strings.dat inlined and flow cleaned, on the base jar
+//!    with libs.jar and jdk.jar as libraries, and on each variant with the base
+//!    jar (without the family classes) added.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File};
+use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use zip::write::{SimpleFileOptions, ZipWriter};
+use zip::{CompressionMethod, DateTime, ZipArchive};
 
 /// Variants of every class family, as `sz decode` writes them.
 const VARIANTS: usize = 10;
@@ -71,10 +78,58 @@ struct CheckReport {
     problems: BTreeMap<String, Vec<String>>,
 }
 
-#[derive(Serialize)]
+/// The JSON line `sz-deobfuscator transform` prints.
+#[derive(Debug, Deserialize, Serialize)]
+struct TransformReport {
+    classes: usize,
+
+    /// `<decryptor class>.<field>` that holds the strings.
+    string_table: String,
+    reads_before: Reads,
+    reads_after: Reads,
+
+    /// Classes that still read the string table after the run.
+    remaining_reads: Vec<RemainingReads>,
+
+    /// Errors narumi logged; any of them fails the run.
+    errors: Vec<String>,
+}
+
+/// Reads of the string table: with a constant index, and all of them.
+#[derive(Debug, Deserialize, Serialize)]
+struct Reads {
+    constant: usize,
+    all: usize,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct RemainingReads {
+    class: String,
+    constant: usize,
+    all: usize,
+}
+
+#[derive(Default, Serialize)]
 struct Report {
     fix: BTreeMap<String, FixReport>,
     check: Option<CheckReport>,
+    transform: BTreeMap<String, TransformReport>,
+}
+
+/// Where everything goes in the output folder.
+struct Layout {
+    out: PathBuf,
+}
+
+impl Layout {
+    /// A jar after `fix`, by its name in `sz decode`'s output.
+    fn fixed(&self, jar: &str) -> PathBuf {
+        self.out.join("work/fixed").join(jar)
+    }
+
+    fn log(&self, name: &str) -> PathBuf {
+        self.out.join("logs").join(format!("{name}.log"))
+    }
 }
 
 pub fn run(arguments: &Arguments) -> Result<()> {
@@ -85,24 +140,41 @@ pub fn run(arguments: &Arguments) -> Result<()> {
         );
     }
 
-    fs::create_dir_all(arguments.out.join("variants"))
-        .with_context(|| format!("cannot create {}", arguments.out.display()))?;
+    let layout = Layout {
+        out: arguments.out.clone(),
+    };
+    for folder in ["variants", "logs", "work/fixed/variants"] {
+        let path = arguments.out.join(folder);
+        fs::create_dir_all(&path).with_context(|| format!("cannot create {}", path.display()))?;
+    }
 
     let mut jars = vec!["classes.jar".to_owned()];
     jars.extend((0..VARIANTS).map(|number| format!("variants/{number}.jar")));
 
-    let mut report = Report {
-        fix: BTreeMap::new(),
-        check: None,
-    };
+    let mut report = Report::default();
+    let result = steps(arguments, &layout, &jars, &mut report);
+
+    // The report is written even when a step fails, so that it can be read.
+    let report_path = arguments.out.join("report.json");
+    fs::write(&report_path, serde_json::to_string_pretty(&report)? + "\n")
+        .with_context(|| format!("cannot write {}", report_path.display()))?;
+
+    result.with_context(|| format!("report: {}", report_path.display()))?;
+    println!("Written to {}", arguments.out.display());
+    Ok(())
+}
+
+fn steps(
+    arguments: &Arguments,
+    layout: &Layout,
+    jars: &[String],
+    report: &mut Report,
+) -> Result<()> {
+    let tool = arguments.tool.as_path();
 
     // 1. fix every jar.
-    for jar in &jars {
-        let fix = fix(
-            &arguments.tool,
-            &arguments.input.join(jar),
-            &arguments.out.join(jar),
-        )?;
+    for jar in jars {
+        let fix = fix(tool, &arguments.input.join(jar), &layout.fixed(jar))?;
         println!(
             "fix {jar}: {} classes, {} stores retyped, {} nops removed",
             fix.classes, fix.stores, fix.nops
@@ -112,12 +184,12 @@ pub fn run(arguments: &Arguments) -> Result<()> {
 
     // 2. check the base jar alone and with each variant in place.
     let mut check_arguments: Vec<OsString> =
-        vec!["check".into(), arguments.out.join("classes.jar").into()];
+        vec!["check".into(), layout.fixed("classes.jar").into()];
     for jar in &jars[1..] {
         check_arguments.push("--variant".into());
-        check_arguments.push(arguments.out.join(jar).into());
+        check_arguments.push(layout.fixed(jar).into());
     }
-    let (_, check): (bool, CheckReport) = run_tool(&arguments.tool, &check_arguments)?;
+    let (_, check): (bool, CheckReport) = run_tool(tool, &check_arguments, None)?;
     let problem_count: usize = check.problems.values().map(Vec::len).sum();
     println!(
         "check: {} classes and {} variant classes, {problem_count} problems",
@@ -126,27 +198,54 @@ pub fn run(arguments: &Arguments) -> Result<()> {
 
     let problems = summarize(&check.problems);
     report.check = Some(check);
-
-    // The report is written even when the checks fail, so that it can be read.
-    let report_path = arguments.out.join("report.json");
-    fs::write(&report_path, serde_json::to_string_pretty(&report)? + "\n")
-        .with_context(|| format!("cannot write {}", report_path.display()))?;
-
     if problem_count > 0 {
-        bail!(
-            "structure checks failed ({}):\n{problems}",
-            report_path.display()
-        );
+        bail!("structure checks failed:\n{problems}");
     }
 
-    println!("Written to {}", arguments.out.display());
+    // 3. transform the base jar, then every variant with the base jar as a library.
+    let libraries = [
+        arguments.input.join("libs.jar"),
+        arguments.input.join("jdk.jar"),
+    ];
+    let base = transform(
+        tool,
+        layout,
+        "classes",
+        &layout.fixed("classes.jar"),
+        &arguments.out.join("classes.jar"),
+        &libraries,
+    )?;
+    report.transform.insert("classes.jar".to_owned(), base);
+
+    // The base jar holds one variant of every family; the library must not hold a second copy.
+    let base_library = arguments.out.join("work/base-without-families.jar");
+    without_classes_of(
+        &layout.fixed("classes.jar"),
+        &layout.fixed(&jars[1]),
+        &base_library,
+    )?;
+    let variant_libraries = [base_library, libraries[0].clone(), libraries[1].clone()];
+
+    for (number, jar) in jars[1..].iter().enumerate() {
+        let name = format!("variant{number}");
+        let variant = transform(
+            tool,
+            layout,
+            &name,
+            &layout.fixed(jar),
+            &arguments.out.join(jar),
+            &variant_libraries,
+        )?;
+        report.transform.insert(jar.clone(), variant);
+    }
+
     Ok(())
 }
 
 /// Run `sz-deobfuscator fix` on one jar; a class it cannot fix fails the run.
 fn fix(tool: &Path, input: &Path, output: &Path) -> Result<FixReport> {
     let arguments: Vec<OsString> = vec!["fix".into(), input.into(), output.into()];
-    let (success, report): (bool, FixReport) = run_tool(tool, &arguments)?;
+    let (success, report): (bool, FixReport) = run_tool(tool, &arguments, None)?;
 
     if !success || !report.failures.is_empty() {
         let first = report
@@ -164,9 +263,92 @@ fn fix(tool: &Path, input: &Path, output: &Path) -> Result<FixReport> {
     Ok(report)
 }
 
-/// Run one command of the tool. It prints one line of JSON, read as `T`;
-/// returns whether it exited with 0, and that report.
-fn run_tool<T: DeserializeOwned>(tool: &Path, arguments: &[OsString]) -> Result<(bool, T)> {
+/// Run `sz-deobfuscator transform` on one jar; narumi's log goes to `logs/transform-<name>.log`.
+fn transform(
+    tool: &Path,
+    layout: &Layout,
+    name: &str,
+    input: &Path,
+    output: &Path,
+    libraries: &[PathBuf],
+) -> Result<TransformReport> {
+    let mut arguments: Vec<OsString> = vec!["transform".into(), input.into(), output.into()];
+    for library in libraries {
+        arguments.push("--lib".into());
+        arguments.push(library.into());
+    }
+
+    let log = layout.log(&format!("transform-{name}"));
+    let (success, report): (bool, TransformReport) = run_tool(tool, &arguments, Some(&log))?;
+    println!(
+        "transform {name}: {} classes, string table {}, constant reads {} -> {}, {} classes still read it",
+        report.classes,
+        report.string_table,
+        report.reads_before.constant,
+        report.reads_after.constant,
+        report.remaining_reads.len()
+    );
+
+    if !success || !report.errors.is_empty() {
+        bail!(
+            "narumi logged {} errors on {} ({}); first: {}",
+            report.errors.len(),
+            input.display(),
+            log.display(),
+            report
+                .errors
+                .first()
+                .map(String::as_str)
+                .unwrap_or_default()
+        );
+    }
+    Ok(report)
+}
+
+/// Copy `base` without the classes `variant` holds: a library for the variant runs.
+fn without_classes_of(base: &Path, variant: &Path, output: &Path) -> Result<()> {
+    let open = |path: &Path| -> Result<ZipArchive<File>> {
+        let file = File::open(path).with_context(|| format!("cannot read {}", path.display()))?;
+        Ok(ZipArchive::new(file)?)
+    };
+
+    let skipped: BTreeSet<String> = open(variant)?
+        .file_names()
+        .filter_map(|name| name.ok().map(String::from))
+        .collect();
+    let mut base = open(base)?;
+
+    let file =
+        File::create(output).with_context(|| format!("cannot create {}", output.display()))?;
+    let mut jar = ZipWriter::new(BufWriter::new(file));
+    let options = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Stored)
+        .last_modified_time(DateTime::default());
+
+    for index in 0..base.len() {
+        let mut entry = base.by_index(index)?;
+        let name = entry.name()?.into_owned();
+        if skipped.contains(&name) {
+            continue;
+        }
+
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data)?;
+        jar.start_file(name, options)?;
+        jar.write_all(&data)?;
+    }
+
+    jar.finish()?.flush()?;
+    Ok(())
+}
+
+/// Run one command of the tool. Its stdout is one line of JSON, read as `T`;
+/// its stderr goes to `log` when given. Returns whether it exited with 0, and the report.
+fn run_tool<T: DeserializeOwned>(
+    tool: &Path,
+    arguments: &[OsString],
+    log: Option<&Path>,
+) -> Result<(bool, T)> {
     let mut command = Command::new(tool);
     if let Some(java_home) = java_home() {
         // Only for the tool: the user's own JAVA_HOME may point at another JDK.
@@ -178,12 +360,19 @@ fn run_tool<T: DeserializeOwned>(tool: &Path, arguments: &[OsString]) -> Result<
         .output()
         .with_context(|| format!("cannot run {}", tool.display()))?;
 
+    if let Some(log) = log {
+        fs::write(log, &result.stderr)
+            .with_context(|| format!("cannot write {}", log.display()))?;
+    }
+
     let stdout = String::from_utf8_lossy(&result.stdout);
     let report = serde_json::from_str(stdout.trim()).with_context(|| {
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        let tail: Vec<&str> = stderr.lines().rev().take(20).collect();
         format!(
-            "sz-deobfuscator {} printed no report:\n{}",
+            "sz-deobfuscator {} printed no report; end of its log:\n{}",
             arguments.first().unwrap_or(&OsString::new()).display(),
-            String::from_utf8_lossy(&result.stderr)
+            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
         )
     })?;
 

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Logging of narumi inside sz-deobfuscator. Replaces narumi's own configuration:
+  the log goes to stderr without colours (sz deobfuscate saves it to a file), so
+  that stdout carries only the JSON report; no deobfuscator.log in the working folder.
+-->
+<Configuration status="WARN">
+    <Appenders>
+        <Console name="Console" target="SYSTEM_ERR">
+            <PatternLayout pattern="[%d{HH:mm:ss}] [%level]: %X{indent}%msg%n%throwable"/>
+        </Console>
+    </Appenders>
+    <Loggers>
+        <Root level="info">
+            <AppenderRef ref="Console"/>
+        </Root>
+    </Loggers>
+</Configuration>

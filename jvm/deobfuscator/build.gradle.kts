@@ -23,6 +23,9 @@ dependencies {
 application {
     mainClass = "sz.deobfuscator.Main"
     applicationName = "sz-deobfuscator"
+
+    // narumi keeps the whole base jar and its libraries (about 100 000 classes) in memory.
+    applicationDefaultJvmArgs = listOf("-Xmx6g")
 }
 
 tasks.test {
