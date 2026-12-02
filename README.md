@@ -13,4 +13,13 @@ winget configure -f .config/configuration.winget
 Что ставится и зачем, что делать без winget или если он не работает:
 [docs/setup.md](docs/setup.md).
 
+## Восстановить классы клиента
+
+```powershell
+cargo run --release -p sz-cli -- decode --game "C:\Program Files (x86)\Steam\steamapps\common\STALZONE\bin_global"
+```
+
+Игра для этого не нужна. Что получается и как это устроено:
+[docs/archive-decoder.md](docs/archive-decoder.md).
+
 Какой язык для чего и правила работы в репозитории: [AGENTS.md](AGENTS.md).

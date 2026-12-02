@@ -8,10 +8,12 @@
 //! - [`tables`]: the tables of one `jvm.dll` build, loaded from `data/jvm-tables.json`.
 //! - [`cipher`]: the record cipher and the scalar layer, in both directions.
 //! - [`container`]: jar and jimage archives that hold the records.
+//! - [`families`]: classes stored in several variants.
 //! - [`record`]: a decrypted record into a standard class file, with the format of the build.
 
 pub mod cipher;
 pub mod container;
+pub mod families;
 pub mod record;
 pub mod tables;
 
