@@ -365,7 +365,7 @@ fn write_jar(path: &Path, decoded: &Decoded) -> Result<()> {
         .resources
         .iter()
         .map(|(name, bytes)| (name.clone(), bytes.as_slice()));
-    crate::jar::write(path, classes.chain(resources))
+    Ok(sz_archive::jar::write(path, classes.chain(resources))?)
 }
 
 fn print_summary(report: &Report) {

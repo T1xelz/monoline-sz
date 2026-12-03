@@ -3165,6 +3165,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sz-archive",
+ "sz-jvm",
  "sz-process",
 ]
 
@@ -3172,8 +3174,10 @@ dependencies = [
 name = "sz-jvm"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "serde",
  "serde_json",
+ "sha2",
  "sz-archive",
  "sz-emulator",
  "sz-process",

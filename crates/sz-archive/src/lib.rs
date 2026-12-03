@@ -9,11 +9,13 @@
 //! - [`cipher`]: the record cipher and the scalar layer, in both directions.
 //! - [`container`]: jar and jimage archives that hold the records.
 //! - [`families`]: classes stored in several variants.
+//! - [`jar`]: jars written the same way every time.
 //! - [`record`]: a decrypted record into a standard class file, with the format of the build.
 
 pub mod cipher;
 pub mod container;
 pub mod families;
+pub mod jar;
 pub mod record;
 pub mod tables;
 

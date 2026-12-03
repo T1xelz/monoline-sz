@@ -212,7 +212,7 @@ fn dump(game: &Game, output: &std::path::Path, patterns: &[String], all: bool) -
     let names = chosen_classes(&jvm, patterns, all)?;
     let dumped = dump_classes(&jvm, &format, &names)?;
 
-    crate::jar::write(
+    sz_archive::jar::write(
         output,
         dumped
             .classes

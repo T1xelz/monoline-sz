@@ -97,7 +97,7 @@ pub fn run(arguments: &Arguments) -> Result<()> {
     let jar = arguments
         .out
         .join(format!("{}.after.jar", plan.class.replace('/', ".")));
-    crate::jar::write(&jar, [(format!("{}.class", plan.class), after.as_slice())])?;
+    sz_archive::jar::write(&jar, [(format!("{}.class", plan.class), after.as_slice())])?;
     deobfuscate::check(
         "check after the patch",
         &arguments.tool,

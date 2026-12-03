@@ -5,6 +5,8 @@
 //! - `game.rs`: whether the game is running.
 //! - `build.rs`: the "Сборка" tab; `builds.rs` reads what is built,
 //!   `jobs.rs` runs the `sz` commands.
+//! - `live.rs`: the "Игра" tab; `session.rs` reads the game on its thread,
+//!   `inspect.rs` shows a class or an object.
 
 // No console window behind the GUI in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -13,7 +15,10 @@ mod build;
 mod builds;
 mod client;
 mod game;
+mod inspect;
 mod jobs;
+mod live;
+mod session;
 mod settings;
 
 use std::path::{Path, PathBuf};
@@ -23,6 +28,7 @@ use eframe::egui::{self, RichText};
 use crate::build::BuildTab;
 use crate::client::{Client, check_folder, jvm_sha256};
 use crate::game::Watcher;
+use crate::live::LiveTab;
 use crate::settings::Settings;
 
 fn main() -> eframe::Result {
@@ -52,6 +58,7 @@ struct App {
     /// The last error to show, such as a wrong folder.
     message: Option<String>,
     build: BuildTab,
+    live: LiveTab,
 }
 
 impl App {
@@ -67,6 +74,7 @@ impl App {
         let root = repository_root();
         let mut app = Self {
             build: BuildTab::new(&root),
+            live: LiveTab::new(),
             root,
             settings,
             watcher: Watcher::start(cc.egui_ctx.clone()),
@@ -205,10 +213,7 @@ impl eframe::App for App {
         self.build.log_panel(ui, &context);
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
             Tab::Build => self.build.ui(ui, &context),
-            // Filled in by step 5c of docs/gui.md.
-            Tab::Game => {
-                ui.weak("Запущенная игра — шаг 5c.");
-            }
+            Tab::Game => self.live.ui(ui, &context),
         });
     }
 }

@@ -65,7 +65,7 @@ pub fn run(game: &Game, decoded: &Path, out: &Path) -> Result<()> {
     let files = resources
         .iter()
         .map(|(name, bytes)| (name.clone(), bytes.as_slice()));
-    crate::jar::write(&out.join("classes.jar"), classes.chain(files))?;
+    sz_archive::jar::write(&out.join("classes.jar"), classes.chain(files))?;
 
     let report = Report {
         classes: dumped.classes.len(),

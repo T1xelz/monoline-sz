@@ -1,6 +1,5 @@
 //! `sz.jvm`: the running game's JVM, read through its measured layout.
 
-use std::fs;
 use std::path::PathBuf;
 
 use pyo3::IntoPyObjectExt;
@@ -8,7 +7,6 @@ use pyo3::create_exception;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
-use sha2::{Digest, Sha256};
 use sz_archive::Format;
 use sz_jvm::Value;
 use sz_process::Process;
@@ -44,16 +42,7 @@ impl Jvm {
             None => Process::find(name),
         }
         .map_err(error)?;
-        let module = process.module("jvm.dll").map_err(error)?;
-        let bytes = fs::read(&module.path)
-            .map_err(|e| error(format!("cannot read {}: {e}", module.path.display())))?;
-        let sha256 = hex::encode(Sha256::digest(&bytes));
-
-        let cache = data.join("jvm-layout.json");
-        let (layout, _) =
-            sz_jvm::layout(&process, &module, &sha256, &cache, false).map_err(error)?;
-        let format = Format::load(&data.join("formats"), &sha256).map_err(error)?;
-        let jvm = sz_jvm::Jvm::open(process, &module, layout).map_err(error)?;
+        let (jvm, format) = sz_jvm::attach(process, &data).map_err(error)?;
         Ok(Self { jvm, format })
     }
 

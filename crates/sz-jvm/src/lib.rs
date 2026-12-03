@@ -19,8 +19,11 @@ mod names;
 mod runtime;
 mod values;
 
+use std::fs;
 use std::path::Path;
 
+use sha2::{Digest, Sha256};
+use sz_archive::Format;
 use sz_process::{LiveModule, Process};
 
 pub use class_file::CodePool;
@@ -77,6 +80,31 @@ pub fn layout(
     let measured = discover(process, jvm, jvm_sha256)?;
     measured.save(cache)?;
     Ok((measured, Origin::Measured))
+}
+
+/// The game's JVM and the record format of its `jvm.dll`, with the layout and
+/// formats from the project's `data` folder; a saved layout that no longer
+/// reads the game is measured again and saved.
+///
+/// # Errors
+///
+/// `jvm.dll` cannot be read, the build has no record format, or the layout fails.
+pub fn attach(process: Process, data: &Path) -> Result<(Jvm, Format)> {
+    let module = process.module("jvm.dll")?;
+    let bytes = fs::read(&module.path).map_err(|source| Error::Io {
+        path: module.path.clone(),
+        source,
+    })?;
+    let sha256 = hex::encode(Sha256::digest(&bytes));
+    let (layout, _) = layout(
+        &process,
+        &module,
+        &sha256,
+        &data.join("jvm-layout.json"),
+        false,
+    )?;
+    let format = Format::load(&data.join("formats"), &sha256)?;
+    Ok((Jvm::open(process, &module, layout)?, format))
 }
 
 /// Reserved tails of the compressed class space: private regions that end exactly
