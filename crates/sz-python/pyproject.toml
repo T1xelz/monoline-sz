@@ -23,4 +23,7 @@ cache-keys = [
     { file = "src/**/*.rs" },
     { file = "python/**/*.py" },
     { file = "../sz-archive/src/**/*.rs" },
+    { file = "../sz-emulator/src/**/*.rs" },
+    { file = "../sz-jvm/src/**/*.rs" },
+    { file = "../sz-process/src/**/*.rs" },
 ]

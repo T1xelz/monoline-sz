@@ -15,6 +15,9 @@ sz-archive.workspace = true
 hex.workspace = true
 pyo3.workspace = true
 sha2.workspace = true
+sz-jvm.workspace = true
+sz-process.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

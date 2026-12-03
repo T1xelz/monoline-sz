@@ -23,3 +23,6 @@ sz = { path = "../crates/sz-python", editable = true }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Emulation (sz.jvm) raises access violations that unicorn handles itself;
+# faulthandler would print each one on Windows as if it were fatal.
+addopts = "-p no:faulthandler"

@@ -984,8 +984,11 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "pyo3",
+ "serde_json",
  "sha2",
  "sz-archive",
+ "sz-jvm",
+ "sz-process",
 ]
 
 [[package]]

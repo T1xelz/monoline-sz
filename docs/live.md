@@ -94,7 +94,7 @@ sz build --runtime                   шаги 1–2 на классах из п�
 | 3e-1 ✓ | кодирование обратно: стандартный код → код интерпретатора игры (свои опкоды, номера кэшей) | перевод туда и обратно даёт тот же код на всех методах выгрузки |
 | 3e-2 ✓ | план правки без записи: сверка класса, пул по значению, кодирование с `nop` впереди, класс «после правки» из памяти, `check` и `verify` | `sz live patch` на правке `org.lwjgl.Version`, как в старом `class-patch.md`, — план совпадает со старым |
 | 3e-3 ✓ | запись: бэкап, проверки до и после, откат при сбое, `sz live restore` | на игре — правка и восстановление безвредного метода, как в `class-patch.md` |
-| 3f | `sz.process`, `sz.jvm` в Python | тесты на игре |
+| 3f ✓ | `sz.process`, `sz.jvm` в Python | тесты на игре |
 
 ## Правка (3e)
 
@@ -396,3 +396,17 @@ cargo run --release -p sz-cli -- live restore out/patches/<бэкап>.json
 Откат при сбое записи и отказ для чужих байтов — тесты
 [`apply/tests.rs`](../crates/sz-patch/src/apply/tests.rs); на игре сбой
 записи не воспроизводился.
+
+## Результат 3f
+
+`sz.process` и `sz.jvm` — обёртки PyO3 над `sz-process` и `sz-jvm`
+([`crates/sz-python`](../crates/sz-python/src/lib.rs)), только чтение.
+Использование — [`analysis/README.md`](../analysis/README.md). Низкоуровневые
+команды старого CLI становятся вызовами: `read` → `Process.read`, `regions` →
+`Process.regions`, `threads` → `Process.thread_environments`, `dis` —
+capstone поверх `read`.
+
+| Проверка | Результат |
+|---|---|
+| `uv run pytest` на игре pid 11136 ([`test_live.py`](../analysis/tests/test_live.py)) | 5 тестов: память `jvm.dll`, классы и имена, поля и методы, `.class` из памяти, статики, объекты, массивы (значения LWJGL 3.3.5) |
+| каждый сотый класс системного загрузчика | 298 классов, 2 491 метод, 298 `.class` без ошибок |
