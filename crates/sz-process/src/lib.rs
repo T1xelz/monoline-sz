@@ -1,17 +1,17 @@
-//! Read the memory of `jvm.dll`, from the running game or from a saved dump.
+//! Read the memory of the game: the running process or a saved dump of `jvm.dll`.
 //!
-//! Both sources answer the same question: "N bytes at this offset from the start
-//! of `jvm.dll`" ([`Memory`]). Code that takes tables from `jvm.dll` does not know
-//! where the bytes come from.
-//!
-//! - [`dump`]: a dump of `jvm.dll` saved as a PE file (for example by `vid`).
-//! - [`live`]: the module loaded in a running process; read only.
+//! - [`Memory`]: "N bytes at this offset from the start of `jvm.dll`". Both a
+//!   saved dump ([`dump`]) and the module in a running process ([`live`]) answer
+//!   it, so code that takes tables from `jvm.dll` does not know where the bytes
+//!   come from.
+//! - [`Process`]: the whole address space of a running process, read only:
+//!   bytes at any address, memory regions, thread environment blocks.
 
 pub mod dump;
 pub mod live;
 
-pub use dump::Dump;
-pub use live::{LiveModule, Process};
+pub use dump::{Dump, Section};
+pub use live::{LiveModule, Process, Region};
 
 /// Bytes of `jvm.dll` by offset from its start (relative virtual address).
 pub trait Memory {
@@ -36,6 +36,9 @@ pub enum Error {
 
     #[error("{length} bytes at {rva:#x} are outside the module")]
     OutsideModule { rva: u32, length: usize },
+
+    #[error("{length} bytes at {address:#x} cannot be read")]
+    Unreadable { address: u64, length: usize },
 
     #[error("no process named {0}")]
     NoProcess(String),

@@ -79,9 +79,20 @@ properties:
       directives:
         description: Visual Studio workload "Desktop development with C++"
         allowPrerelease: true
+        securityContext: elevated
       settings:
         productId: Microsoft.VisualStudio.Product.Community
         channelId: VisualStudio.18.Release
         includeRecommended: true
         components:
           - Microsoft.VisualStudio.Workload.NativeDesktop
+
+    # Lets builds create symbolic links without admin rights (unicorn's CMake needs one).
+    - resource: Microsoft.Windows.Developer/DeveloperMode
+      id: developer-mode
+      directives:
+        description: Windows Developer Mode
+        allowPrerelease: true
+        securityContext: elevated
+      settings:
+        Ensure: Present

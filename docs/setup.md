@@ -62,6 +62,7 @@ winget source reset --force
 | CMake | `Kitware.CMake` | описание сборки C++ | [cmake.org](https://cmake.org) |
 | Ninja | `Ninja-build.Ninja` | быстрый запуск сборки C++, который CMake генерирует | [ninja-build/ninja](https://github.com/ninja-build/ninja) |
 | Visual Studio 2026 Community + «Разработка классических приложений на C++» | `Microsoft.VisualStudio.Community` | компилятор MSVC и Windows SDK; нужны C++ и Rust (линкер) | [visualstudio.microsoft.com](https://visualstudio.microsoft.com) |
+| Режим разработчика Windows | — (настройка Windows) | символьные ссылки без прав администратора; без них не собирается unicorn | [learn.microsoft.com](https://learn.microsoft.com/windows/apps/get-started/enable-your-device-for-development) |
 
 ## Версии языков
 

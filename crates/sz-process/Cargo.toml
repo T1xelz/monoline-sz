@@ -1,7 +1,7 @@
 [package]
 name = "sz-process"
 version = "0.1.0"
-description = "Read the memory of jvm.dll: from the running game or from a saved dump"
+description = "Read the memory of the game: the running process or a saved dump of jvm.dll"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

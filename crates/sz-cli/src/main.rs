@@ -5,6 +5,7 @@
 
 mod decode;
 mod deobfuscate;
+mod live;
 mod tables;
 
 use std::fs;
@@ -36,6 +37,10 @@ enum Command {
     /// The tables of jvm.dll that decoding needs: status, check, snapshot.
     #[command(subcommand)]
     Tables(tables::Command),
+
+    /// Read the running game: JVM layout, classes.
+    #[command(subcommand)]
+    Live(live::Command),
 }
 
 // The doc comments are the --help text, so they are plain words, not Markdown.
@@ -67,6 +72,7 @@ fn main() -> Result<()> {
         Command::Decode(arguments) => decode::run(&arguments),
         Command::Deobfuscate(arguments) => deobfuscate::run(&arguments),
         Command::Tables(command) => tables::run(&command),
+        Command::Live(command) => live::run(&command),
     }
 }
 

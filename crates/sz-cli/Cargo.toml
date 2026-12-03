@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 sz-archive.workspace = true
+sz-jvm.workspace = true
 sz-process.workspace = true
 anyhow.workspace = true
 clap.workspace = true

@@ -25,6 +25,15 @@ cargo run --release -p sz-cli -- build --game "C:\Program Files (x86)\Steam\stea
 Как это устроено: [расшифровка](docs/archive-decoder.md),
 [деобфускация](docs/deobfuscation.md).
 
+## Читать запущенную игру
+
+```powershell
+cargo run --release -p sz-cli -- live classes
+```
+
+Классы игры прямо из памяти процесса; в игру ничего не пишется. Что уже
+есть и что будет: [docs/live.md](docs/live.md).
+
 Анализ на Python с модулем `sz`: [analysis/README.md](analysis/README.md).
 
 Какой язык для чего и правила работы в репозитории: [AGENTS.md](AGENTS.md).

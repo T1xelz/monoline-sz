@@ -15,11 +15,13 @@ pub struct Dump {
     sections: Vec<Section>,
 }
 
-struct Section {
-    rva: u32,
-    virtual_size: u32,
-    file_offset: u32,
-    file_size: u32,
+/// One entry of a PE section table.
+pub struct Section {
+    pub name: String,
+    pub rva: u32,
+    pub virtual_size: u32,
+    pub file_offset: u32,
+    pub file_size: u32,
 }
 
 impl Dump {
@@ -66,8 +68,8 @@ impl Memory for Dump {
     }
 }
 
-/// Section table of a PE file, or `None` when the headers do not hold together.
-fn sections(data: &[u8]) -> Option<Vec<Section>> {
+/// Section table of a PE file (or of its headers), or `None` when they do not hold together.
+pub(crate) fn sections(data: &[u8]) -> Option<Vec<Section>> {
     let u16_at = |at: usize| {
         data.get(at..at + 2)
             .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
@@ -92,7 +94,11 @@ fn sections(data: &[u8]) -> Option<Vec<Section>> {
     (0..count)
         .map(|index| {
             let entry = table + 40 * index;
+            let name = data.get(entry..entry + 8)?;
+            let end = name.iter().position(|&byte| byte == 0).unwrap_or(8);
+
             Some(Section {
+                name: String::from_utf8_lossy(&name[..end]).into_owned(),
                 virtual_size: u32_at(entry + 8)?,
                 rva: u32_at(entry + 12)?,
                 file_size: u32_at(entry + 16)?,

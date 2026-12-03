@@ -1,0 +1,17 @@
+[package]
+name = "sz-jvm"
+version = "0.1.0"
+description = "Read the game's JVM from outside: layout of its structures, classes"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sz-emulator.workspace = true
+sz-process.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
