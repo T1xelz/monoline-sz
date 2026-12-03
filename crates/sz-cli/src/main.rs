@@ -7,6 +7,7 @@ mod decode;
 mod deobfuscate;
 mod jar;
 mod live;
+mod runtime;
 mod tables;
 
 use std::fs;
@@ -26,7 +27,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Steps 1 and 2: decode the client, then deobfuscate it.
+    /// Steps 1 and 2: decode the client, then deobfuscate it; with --runtime,
+    /// the game's classes come from the running game.
     Build(Build),
 
     /// Restore the client's classes into standard jars.
@@ -58,15 +60,40 @@ struct Build {
     /// Launcher of the Java tool, made by `gradlew installDist` in jvm/.
     #[arg(long, env = "SZ_DEOBFUSCATOR", default_value = deobfuscate::TOOL)]
     tool: PathBuf,
+
+    /// Take the game's classes from the running game instead of the archive:
+    /// the variants it loaded, as it runs them.
+    #[arg(long)]
+    runtime: bool,
+
+    /// Output folder of --runtime: input/ for step 2, deobfuscate/ from it.
+    #[arg(long, default_value = "out/runtime")]
+    runtime_out: PathBuf,
+
+    /// Id of the game process for --runtime, when several are running.
+    #[arg(long)]
+    pid: Option<u32>,
+
+    /// Executable name of the game for --runtime.
+    #[arg(long, default_value = "stalzonew.exe")]
+    process: String,
 }
 
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Build(build) => {
             decode::run(&build.decode)?;
+            let (input, out) = if build.runtime {
+                let game = live::Game::new(build.pid, build.process, build.decode.data.clone());
+                let input = build.runtime_out.join("input");
+                runtime::run(&game, &build.decode.out, &input)?;
+                (input, build.runtime_out.join("deobfuscate"))
+            } else {
+                (build.decode.out.clone(), build.deobfuscate_out)
+            };
             deobfuscate::run(&deobfuscate::Arguments {
-                input: build.decode.out.clone(),
-                out: build.deobfuscate_out,
+                input,
+                out,
                 tool: build.tool,
             })
         }

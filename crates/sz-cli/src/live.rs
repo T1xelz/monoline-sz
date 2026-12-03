@@ -197,45 +197,72 @@ fn dump(game: &Game, output: &std::path::Path, patterns: &[String], all: bool) -
     if patterns.is_empty() && !all {
         anyhow::bail!("give class names or patterns, or --all");
     }
-    let opened = game.open(false)?;
-    let format = Format::load(&game.data.join("formats"), &opened.jvm_sha256)?;
-    let jvm = Jvm::open(opened.process, &opened.module, opened.layout)?;
+    let (jvm, format) = game.jvm_and_format()?;
     let names = chosen_classes(&jvm, patterns, all)?;
-
-    let progress = ProgressBar::new(names.len() as u64)
-        .with_style(ProgressStyle::with_template("{bar:40} {pos}/{len} {msg}")?);
-    let mut classes = Vec::new();
-    let mut failed = Vec::new();
-    for name in &names {
-        progress.inc(1);
-        let class_file = jvm
-            .find_class(name)
-            .and_then(|klass| jvm.class_file(klass, &format));
-        match class_file {
-            Ok(bytes) => classes.push((format!("{name}.class"), bytes)),
-            Err(error) => failed.push(format!("{name}: {error}")),
-        }
-    }
-    progress.finish_and_clear();
+    let dumped = dump_classes(&jvm, &format, &names)?;
 
     crate::jar::write(
         output,
-        classes
+        dumped
+            .classes
             .iter()
-            .map(|(name, bytes)| (name.clone(), bytes.as_slice())),
+            .map(|(name, bytes)| (format!("{name}.class"), bytes.as_slice())),
     )?;
-    println!("wrote {} classes to {}", classes.len(), output.display());
-    for failure in failed.iter().take(FAILURES_SHOWN) {
-        eprintln!("  failed {failure}");
-    }
-    if !failed.is_empty() {
-        anyhow::bail!("{} classes failed", failed.len());
+    println!(
+        "wrote {} classes to {}",
+        dumped.classes.len(),
+        output.display()
+    );
+    dumped.show_failures();
+    if !dumped.failed.is_empty() {
+        anyhow::bail!("{} classes failed", dumped.failed.len());
     }
     Ok(())
 }
 
+/// Class files rebuilt from the running game, and the classes that failed.
+pub struct Dumped {
+    /// Class name (`a/b/C`) and class file.
+    pub classes: Vec<(String, Vec<u8>)>,
+    /// `name: error`.
+    pub failed: Vec<String>,
+}
+
+impl Dumped {
+    pub fn show_failures(&self) {
+        for failure in self.failed.iter().take(FAILURES_SHOWN) {
+            eprintln!("  failed {failure}");
+        }
+        if self.failed.len() > FAILURES_SHOWN {
+            eprintln!("  … {} more", self.failed.len() - FAILURES_SHOWN);
+        }
+    }
+}
+
+/// The class files of `names`; one class that fails does not stop the others.
+pub fn dump_classes(jvm: &Jvm, format: &Format, names: &[String]) -> Result<Dumped> {
+    let progress = ProgressBar::new(names.len() as u64)
+        .with_style(ProgressStyle::with_template("{bar:40} {pos}/{len} {msg}")?);
+    let mut dumped = Dumped {
+        classes: Vec::new(),
+        failed: Vec::new(),
+    };
+    for name in names {
+        progress.inc(1);
+        let class_file = jvm
+            .find_class(name)
+            .and_then(|klass| jvm.class_file(klass, format));
+        match class_file {
+            Ok(bytes) => dumped.classes.push((name.clone(), bytes)),
+            Err(error) => dumped.failed.push(format!("{name}: {error}")),
+        }
+    }
+    progress.finish_and_clear();
+    Ok(dumped)
+}
+
 /// Names (`a/b/C`) of loaded classes, arrays aside, that `patterns` name; all with `all`.
-fn chosen_classes(jvm: &Jvm, patterns: &[String], all: bool) -> Result<Vec<String>> {
+pub fn chosen_classes(jvm: &Jvm, patterns: &[String], all: bool) -> Result<Vec<String>> {
     let loaded: Vec<String> = jvm
         .classes()
         .iter()
@@ -425,6 +452,10 @@ struct Opened {
 }
 
 impl Game {
+    pub fn new(pid: Option<u32>, process: String, data: PathBuf) -> Self {
+        Self { pid, process, data }
+    }
+
     fn open(&self, rediscover: bool) -> Result<Opened> {
         let process = match self.pid {
             Some(pid) => Process::open(pid)?,
@@ -451,6 +482,14 @@ impl Game {
     }
 
     /// The game's JVM, ready to read classes and values.
+    /// The game's JVM and the record format of its `jvm.dll`: the interpreter runs its opcodes.
+    pub fn jvm_and_format(&self) -> Result<(Jvm, Format)> {
+        let opened = self.open(false)?;
+        let format = Format::load(&self.data.join("formats"), &opened.jvm_sha256)?;
+        let jvm = Jvm::open(opened.process, &opened.module, opened.layout)?;
+        Ok((jvm, format))
+    }
+
     fn jvm(&self) -> Result<Jvm> {
         let opened = self.open(false)?;
         Ok(Jvm::open(opened.process, &opened.module, opened.layout)?)

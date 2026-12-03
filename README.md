@@ -25,6 +25,10 @@ cargo run --release -p sz-cli -- build --game "C:\Program Files (x86)\Steam\stea
 Как это устроено: [расшифровка](docs/archive-decoder.md),
 [деобфускация](docs/deobfuscation.md).
 
+С запущенной игрой `build --runtime` берёт классы из её памяти — в том
+варианте, который игра загрузила; результат в `out/runtime/deobfuscate`
+([живая игра](docs/live.md)).
+
 ## Читать запущенную игру
 
 ```powershell

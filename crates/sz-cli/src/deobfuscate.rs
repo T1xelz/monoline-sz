@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! <in>  = out/decode:       classes.jar, variants/<n>.jar, libs.jar, jdk.jar
+//!                           (no variants/ for classes from the running game)
 //! <out> = out/deobfuscate:  classes.jar, variants/<n>.jar, report.json,
 //!                           logs/ (narumi), work/ (intermediate jars)
 //! ```
@@ -183,7 +184,9 @@ pub fn run(arguments: &Arguments) -> Result<()> {
     }
 
     let mut jars = vec!["classes.jar".to_owned()];
-    jars.extend((0..VARIANTS).map(|number| format!("variants/{number}.jar")));
+    if arguments.input.join("variants").is_dir() {
+        jars.extend((0..VARIANTS).map(|number| format!("variants/{number}.jar")));
+    }
 
     let mut report = Report::default();
     let result = steps(arguments, &layout, &jars, &mut report);
@@ -237,11 +240,13 @@ fn steps(
 
     // The base jar holds one variant of every family; the library must not hold a second copy.
     let base_library = arguments.out.join("work/base-without-families.jar");
-    without_classes_of(
-        &layout.fixed("classes.jar"),
-        &layout.fixed(&jars[1]),
-        &base_library,
-    )?;
+    if let Some(first) = jars.get(1) {
+        without_classes_of(
+            &layout.fixed("classes.jar"),
+            &layout.fixed(first),
+            &base_library,
+        )?;
+    }
     let variant_libraries = [base_library, libraries[0].clone(), libraries[1].clone()];
 
     for (number, jar) in jars[1..].iter().enumerate() {
