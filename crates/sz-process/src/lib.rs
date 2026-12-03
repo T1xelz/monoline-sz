@@ -6,12 +6,15 @@
 //!   come from.
 //! - [`Process`]: the whole address space of a running process, read only:
 //!   bytes at any address, memory regions, thread environment blocks.
+//! - [`Writer`]: writing to a running process, opened apart from reading.
 
 pub mod dump;
 pub mod live;
+mod write;
 
 pub use dump::{Dump, Section};
 pub use live::{LiveModule, Process, Region};
+pub use write::Writer;
 
 /// Bytes of `jvm.dll` by offset from its start (relative virtual address).
 pub trait Memory {

@@ -2,11 +2,11 @@
 //!
 //! Only reading: the process is opened with `PROCESS_VM_READ` and
 //! `PROCESS_QUERY_INFORMATION`, threads with `THREAD_QUERY_INFORMATION`;
-//! nothing in the process is changed.
+//! nothing in the process is changed. Writing is [`Writer`](crate::Writer).
 //!
-//! This is the one file of the project that may use `unsafe`: every `WinAPI` call
-//! is unsafe in Rust. Each block is a single call whose arguments are checked
-//! right before it.
+//! This file and `write.rs` are the ones of the project that may use `unsafe`:
+//! every `WinAPI` call is unsafe in Rust. Each block is a single call whose
+//! arguments are checked right before it.
 
 #![allow(unsafe_code)]
 
@@ -16,7 +16,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use windows_sys::Wdk::System::Threading::{NtQueryInformationThread, ThreadBasicInformation};
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, FILETIME, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, PROCESSENTRY32W,
@@ -29,7 +31,8 @@ use windows_sys::Win32::System::Memory::{
     VirtualQueryEx,
 };
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, OpenThread, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ, THREAD_QUERY_INFORMATION,
+    GetProcessTimes, OpenProcess, OpenThread, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
+    THREAD_QUERY_INFORMATION,
 };
 
 use crate::dump::sections;
@@ -120,6 +123,16 @@ impl Process {
     #[must_use]
     pub fn pid(&self) -> u32 {
         self.pid
+    }
+
+    /// When the process was started (`FILETIME`): with the pid, it names one run
+    /// of the game, since Windows reuses pids.
+    ///
+    /// # Errors
+    ///
+    /// The process times cannot be queried.
+    pub fn created(&self) -> Result<u64> {
+        created(&self.handle)
     }
 
     /// A loaded module by file name, for example `jvm.dll`.
@@ -371,7 +384,7 @@ fn thread_environment(thread: u32) -> Option<u64> {
 
 // ---------------------------------------------------------------- handles
 
-struct Handle(HANDLE);
+pub(crate) struct Handle(pub(crate) HANDLE);
 
 // SAFETY: a process handle may be used from any thread.
 unsafe impl Send for Handle {}
@@ -421,7 +434,30 @@ fn text(buffer: &[u16]) -> String {
         .into_owned()
 }
 
-fn last_error(what: &str) -> Error {
+/// Start time of the process behind `handle`, see [`Process::created`].
+pub(crate) fn created(handle: &Handle) -> Result<u64> {
+    let empty = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let [mut created, mut exited, mut kernel, mut user] = [empty; 4];
+    // SAFETY: a valid process handle and four FILETIME out parameters.
+    let ok = unsafe {
+        GetProcessTimes(
+            handle.0,
+            &raw mut created,
+            &raw mut exited,
+            &raw mut kernel,
+            &raw mut user,
+        )
+    } != 0;
+    if !ok {
+        return Err(last_error("cannot query the process times"));
+    }
+    Ok(u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime))
+}
+
+pub(crate) fn last_error(what: &str) -> Error {
     // SAFETY: GetLastError has no arguments.
     let code = unsafe { GetLastError() };
     Error::Windows(format!("{what}: Windows error {code}"))

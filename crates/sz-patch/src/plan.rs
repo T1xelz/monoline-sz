@@ -28,6 +28,8 @@ pub struct Plan {
     /// The `Klass` in the game's memory.
     pub klass: u64,
     pub methods: Vec<MethodPlan>,
+    /// The class file as it is now.
+    pub before: Vec<u8>,
     /// The class file as it will be after the patch; `None` when nothing is
     /// ready or something is blocked.
     pub after: Option<Vec<u8>>,
@@ -128,6 +130,7 @@ pub fn plan(jvm: &Jvm, format: &Format, request: &Request) -> Result<Plan> {
         class,
         klass,
         methods,
+        before: Vec::new(),
         after: None,
     };
     let bodies: HashMap<u64, Vec<u8>> = plan
@@ -141,6 +144,7 @@ pub fn plan(jvm: &Jvm, format: &Format, request: &Request) -> Result<Plan> {
         check_after(&plan, &edited, &after)?;
         plan.after = Some(after);
     }
+    plan.before = current_bytes;
     Ok(plan)
 }
 

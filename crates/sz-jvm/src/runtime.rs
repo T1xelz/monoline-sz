@@ -110,6 +110,12 @@ impl Jvm {
         })
     }
 
+    /// The game process, for reads outside the JVM's structures.
+    #[must_use]
+    pub fn process(&self) -> &Process {
+        &self.process
+    }
+
     #[must_use]
     pub fn layout(&self) -> &Layout {
         &self.layout

@@ -1,4 +1,4 @@
-//! `sz live`: read the running game. Nothing is written to it (`patch` plans only).
+//! `sz live`: read the running game. Only `patch --apply` and `restore` write to it.
 
 use std::path::PathBuf;
 
@@ -7,6 +7,7 @@ use clap::Subcommand;
 use indicatif::{ProgressBar, ProgressStyle};
 use sz_archive::Format;
 use sz_jvm::{Jvm, Layout, Object, Origin, Value};
+use sz_patch::Identity;
 use sz_process::{LiveModule, Process};
 
 use crate::patch;
@@ -82,6 +83,9 @@ pub enum Command {
 
     /// New bodies for methods of a loaded class, from an edited class file.
     Patch(patch::Arguments),
+
+    /// Take a patch back, from the backup sz live patch --apply saved.
+    Restore(patch::Restore),
 
     /// A Java object: its class and field values; strings and arrays too.
     Object {
@@ -196,6 +200,7 @@ pub fn run(command: &Command) -> Result<()> {
             }
         }
         Command::Patch(arguments) => patch::run(arguments),
+        Command::Restore(arguments) => patch::restore(arguments),
     }
 }
 
@@ -487,13 +492,24 @@ impl Game {
         })
     }
 
-    /// The game's JVM, ready to read classes and values.
     /// The game's JVM and the record format of its `jvm.dll`: the interpreter runs its opcodes.
     pub fn jvm_and_format(&self) -> Result<(Jvm, Format)> {
+        let (jvm, format, _) = self.session()?;
+        Ok((jvm, format))
+    }
+
+    /// As [`Self::jvm_and_format`], with the run of the game that addresses belong to.
+    pub fn session(&self) -> Result<(Jvm, Format, Identity)> {
         let opened = self.open(false)?;
         let format = Format::load(&self.data.join("formats"), &opened.jvm_sha256)?;
+        let identity = Identity {
+            pid: opened.process.pid(),
+            created: opened.process.created()?,
+            jvm_sha256: opened.jvm_sha256,
+            jvm_base: opened.module.base(),
+        };
         let jvm = Jvm::open(opened.process, &opened.module, opened.layout)?;
-        Ok((jvm, format))
+        Ok((jvm, format, identity))
     }
 
     fn jvm(&self) -> Result<Jvm> {

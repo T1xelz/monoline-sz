@@ -37,7 +37,7 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 proptest = "1.12.0"
 
 [workspace.lints.rust]
-# Denied everywhere; only sz-process/src/live.rs allows it, for the WinAPI calls.
+# Denied everywhere; only sz-process/src/live.rs and write.rs allow it, for the WinAPI calls.
 unsafe_code = "deny"
 
 [workspace.lints.clippy]
