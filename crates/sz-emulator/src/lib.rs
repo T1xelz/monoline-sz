@@ -77,6 +77,12 @@ impl<'s> Emulator<'s> {
         }
     }
 
+    /// The thread environment of the last successful run: worth trying first next time.
+    #[must_use]
+    pub fn thread(&self) -> Option<u64> {
+        self.preferred.get()
+    }
+
     /// Call `entry` with RCX = `rcx` and return the first value `stop` gives.
     ///
     /// `stop` sees the registers before every instruction. When the function

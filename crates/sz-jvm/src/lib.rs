@@ -3,14 +3,18 @@
 //! - [`Layout`]: where the JVM keeps the members of its structures, measured on
 //!   the running game ([`discover`]) and saved per `jvm.dll` build.
 //! - [`system_loader_classes`]: the game's own classes.
+//! - [`Jvm`]: names of any class, fields, values of statics and objects.
 //!
 //! Only reading: nothing here writes to the game.
 
 mod classes;
 mod discover;
+mod fields;
 mod layout;
 mod memory;
 mod names;
+mod runtime;
+mod values;
 
 use std::path::Path;
 
@@ -18,7 +22,10 @@ use sz_process::{LiveModule, Process};
 
 pub use classes::{LoadedClass, system_loader_classes};
 pub use discover::discover;
+pub use fields::Field;
 pub use layout::Layout;
+pub use runtime::Jvm;
+pub use values::{Object, Value};
 
 /// Size of the compressed class space reservation, where every `Klass` lives.
 const CLASS_SPACE_SIZE: u64 = 1 << 30;

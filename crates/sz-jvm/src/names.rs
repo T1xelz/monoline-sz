@@ -24,6 +24,15 @@ pub fn is_field_type(text: &str) -> bool {
     }
 }
 
+/// Bytes that look like an internal class name: `[A-Za-z0-9_$/[;-]+`.
+#[must_use]
+pub fn is_symbol_text(bytes: &[u8]) -> bool {
+    !bytes.is_empty()
+        && bytes
+            .iter()
+            .all(|&byte| byte.is_ascii_alphanumeric() || b"_$/[;-".contains(&byte))
+}
+
 /// Bytes of a `java.lang.String` value: Latin-1 when `coder` is 0, UTF-16LE when 1.
 #[must_use]
 pub fn java_string(bytes: &[u8], coder: u8) -> String {
@@ -42,7 +51,7 @@ pub fn java_string(bytes: &[u8], coder: u8) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_field_type, is_identifier, java_string};
+    use super::{is_field_type, is_identifier, is_symbol_text, java_string};
 
     #[test]
     fn field_types() {
@@ -73,6 +82,15 @@ mod tests {
         for bad in ["", "<init>", "a.b", "a/b", "[I"] {
             assert!(!is_identifier(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn symbol_text_looks_like_a_class_name() {
+        assert!(is_symbol_text(b"java/lang/Object"));
+        assert!(is_symbol_text(b"[Lsz/A$1;"));
+        assert!(!is_symbol_text(b""));
+        assert!(!is_symbol_text(b"a b"));
+        assert!(!is_symbol_text(b"java.lang.Object"));
     }
 
     #[test]
