@@ -50,4 +50,7 @@ cargo run --release -p sz-cli -- live classes
 
 Анализ на Python с модулем `sz`: [analysis/README.md](analysis/README.md).
 
+Окно поверх всего этого (в работе): `cargo run --release -p sz-gui`,
+[docs/gui.md](docs/gui.md).
+
 Какой язык для чего и правила работы в репозитории: [AGENTS.md](AGENTS.md).

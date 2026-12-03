@@ -1,0 +1,23 @@
+[package]
+name = "sz-gui"
+version = "0.1.0"
+description = "Window over the sz tools: builds, mappings, the running game"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "sz-gui"
+path = "src/main.rs"
+
+[dependencies]
+eframe.workspace = true
+hex.workspace = true
+rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sz-process.workspace = true
+
+[lints]
+workspace = true

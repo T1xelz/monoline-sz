@@ -18,11 +18,15 @@ sz-process = { path = "crates/sz-process" }
 anyhow = "1.0.105"
 cafebabe = "0.9.0"
 clap = { version = "4.6.10", features = ["derive", "env"] }
+# The window: egui drawn with wgpu, without the web backends.
+eframe = { version = "0.38.0", default-features = false, features = ["wgpu", "default_fonts", "accesskit"] }
 hex = "0.4.3"
 indicatif = "0.18.6"
 md-5 = "0.11.0"
 pyo3 = { version = "0.30.1", features = ["abi3-py312"] }
 rayon = "1.12.0"
+# Windows folder and file dialogs of the window.
+rfd = "0.18.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.3"
