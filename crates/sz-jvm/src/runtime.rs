@@ -31,7 +31,7 @@ pub struct Jvm {
     pub(crate) process: Process,
     pub(crate) layout: Layout,
     /// `jvm.dll` in memory: vtable entries outside it are not methods of the JVM.
-    code: std::ops::Range<u64>,
+    pub(crate) code: std::ops::Range<u64>,
     classes: Vec<LoadedClass>,
     /// Internal names (`a/b/C`) of loaded classes → `Klass`.
     by_name: HashMap<String, u64>,
@@ -273,19 +273,28 @@ impl Jvm {
             .u64(vtable + 8 * u64::from(slot))
             .filter(|entry| self.code.contains(entry))?;
 
+        let emulator = self.emulator(&memory);
+        let value = emulator.run(entry, klass, |registers| stop(&memory, registers));
+        self.keep_thread(&emulator);
+        value
+    }
+
+    /// An emulator over `memory` that tries the thread environment that worked last first.
+    pub(crate) fn emulator<'m>(&self, memory: &'m Memory<'m>) -> Emulator<'m> {
         let threads = self
             .preferred_thread
             .get()
             .into_iter()
             .chain(self.threads.iter().copied())
             .collect();
-        let emulator = Emulator::new(&memory, threads);
+        Emulator::new(memory, threads)
+    }
 
-        let value = emulator.run(entry, klass, |registers| stop(&memory, registers));
-        if value.is_some() {
-            self.preferred_thread.set(emulator.thread());
+    /// Remember the thread environment `emulator` succeeded in, if any.
+    pub(crate) fn keep_thread(&self, emulator: &Emulator) {
+        if let Some(thread) = emulator.thread() {
+            self.preferred_thread.set(Some(thread));
         }
-        value
     }
 }
 

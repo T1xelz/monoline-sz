@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Error, Result};
 
 /// Changes when the set or meaning of the members changes; older saved layouts are measured again.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Layout {
@@ -41,6 +41,15 @@ pub struct Layout {
     pub klass_array_element: u32,
     #[serde(with = "hex")]
     pub klass_field_count: u32,
+    /// u16 access flags; the class-file ones are under `CLASS_MODIFIERS`.
+    #[serde(with = "hex")]
+    pub klass_access_flags: u32,
+    /// u16 minor version, then u16 major.
+    #[serde(with = "hex")]
+    pub klass_version: u32,
+    /// `Array<Klass*>` of all interfaces the class implements, its superclass's included.
+    #[serde(with = "hex")]
+    pub klass_interfaces: u32,
 
     // java.lang.Class (the mirror of a Klass)
     #[serde(with = "hex")]
@@ -87,6 +96,60 @@ pub struct Layout {
     pub field_signature: u32,
     pub field_offset: u32,
     pub field_initval: u32,
+
+    // Methods: the Klass slot that reaches the method array, the method count in Klass
+    pub slot_method_array: u32,
+    #[serde(with = "hex")]
+    pub klass_method_count: u32,
+
+    // Method and ConstMethod
+    #[serde(with = "hex")]
+    pub method_const_method: u32,
+    #[serde(with = "hex")]
+    pub const_method_constants: u32,
+    #[serde(with = "hex")]
+    pub const_method_size_of_parameters: u32,
+    #[serde(with = "hex")]
+    pub method_flags: u32,
+    /// Functions that give the constant pool index of a method's name and
+    /// descriptor (`RCX` = `Method*`), as offsets from the start of `jvm.dll`.
+    #[serde(with = "hex")]
+    pub method_name_decoder: u32,
+    #[serde(with = "hex")]
+    pub method_signature_decoder: u32,
+    #[serde(with = "hex")]
+    pub method_i2i_entry: u32,
+    #[serde(with = "hex")]
+    pub method_from_interpreted_entry: u32,
+    #[serde(with = "hex")]
+    pub method_from_compiled_entry: u32,
+    /// The `nmethod` of compiled code, or zero.
+    #[serde(with = "hex")]
+    pub method_code: u32,
+    /// Native methods only: their implementation, after the `Method`.
+    #[serde(with = "hex")]
+    pub method_native_function: u32,
+    /// Function that gives the code size of a method (`RCX` = `Method*`), from the start of `jvm.dll`.
+    #[serde(with = "hex")]
+    pub method_code_size_decoder: u32,
+
+    // ConstMethod: the class file of a method
+    /// u32 size of the whole `ConstMethod` in 8-byte words.
+    #[serde(with = "hex")]
+    pub const_method_size: u32,
+    /// Where the code starts: the size of the header. Tables follow the code.
+    #[serde(with = "hex")]
+    pub const_method_code: u32,
+    /// u16 flags of the tables after the code (`HotSpot` meanings).
+    #[serde(with = "hex")]
+    pub const_method_flags: u32,
+    #[serde(with = "hex")]
+    pub const_method_max_stack: u32,
+    #[serde(with = "hex")]
+    pub const_method_max_locals: u32,
+    /// `Array<u1>*` with the `StackMapTable` attribute, or null.
+    #[serde(with = "hex")]
+    pub const_method_stack_map: u32,
 }
 
 impl Layout {
@@ -173,7 +236,8 @@ mod hex {
 mod tests {
     use super::Layout;
 
-    /// The layout measured on the first analysed build (`jvm-tools/data/jvm_layout.json` of `master`).
+    /// The layout measured on the first analysed build (`jvm-tools/data/jvm_layout.json` and
+    /// `jvm-native` of `master`).
     pub fn first_build() -> Layout {
         Layout {
             jvm_sha256: "39719e60586819b11dee9dc04ed64077da8f7d09ad1025a0b148d7b9f78a44cb".into(),
@@ -185,6 +249,9 @@ mod tests {
             klass_super: 0xc0,
             klass_array_element: 0xe8,
             klass_field_count: 0x1c0,
+            klass_access_flags: 0x90,
+            klass_version: 0x120,
+            klass_interfaces: 0x118,
             mirror_klass: 0x50,
             mirror_name: 0x14,
             mirror_class_loader: 0x1c,
@@ -206,6 +273,26 @@ mod tests {
             field_signature: 1,
             field_offset: 5,
             field_initval: 3,
+            slot_method_array: 21,
+            klass_method_count: 0x130,
+            method_const_method: 0x28,
+            const_method_constants: 0x40,
+            const_method_size_of_parameters: 0x20,
+            method_flags: 0x10,
+            method_name_decoder: 0x00ef_dc70,
+            method_signature_decoder: 0x00ef_d9c0,
+            method_i2i_entry: 0x8,
+            method_from_interpreted_entry: 0x50,
+            method_from_compiled_entry: 0x38,
+            method_code: 0x20,
+            method_native_function: 0x60,
+            method_code_size_decoder: 0x00cc_42a0,
+            const_method_size: 0xc,
+            const_method_code: 0x48,
+            const_method_flags: 0x10,
+            const_method_max_stack: 0xa,
+            const_method_max_locals: 0x36,
+            const_method_stack_map: 0x18,
         }
     }
 

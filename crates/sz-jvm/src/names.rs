@@ -24,6 +24,44 @@ pub fn is_field_type(text: &str) -> bool {
     }
 }
 
+/// A method name: an identifier, `<init>` or `<clinit>`.
+#[must_use]
+pub fn is_method_name(text: &str) -> bool {
+    text == "<init>" || text == "<clinit>" || is_identifier(text)
+}
+
+/// Local variable slots the parameters of a method descriptor take
+/// (`long` and `double` take two), or `None` when it is not a method descriptor.
+#[must_use]
+pub fn parameter_slots(descriptor: &str) -> Option<u32> {
+    let (parameters, result) = descriptor.strip_prefix('(')?.split_once(')')?;
+    if result != "V" && !is_field_type(result) {
+        return None;
+    }
+
+    let mut slots = 0;
+    let mut rest = parameters;
+    while !rest.is_empty() {
+        let dimensions = rest.len() - rest.trim_start_matches('[').len();
+        let element = &rest[dimensions..];
+        let length = match element.as_bytes().first()? {
+            b'L' => element.find(';')? + 1,
+            _ => 1,
+        };
+        let parameter = &rest[..dimensions + length];
+        if !is_field_type(parameter) {
+            return None;
+        }
+        slots += if parameter == "J" || parameter == "D" {
+            2
+        } else {
+            1
+        };
+        rest = &rest[dimensions + length..];
+    }
+    Some(slots)
+}
+
 /// Bytes that look like an internal class name: `[A-Za-z0-9_$/[;-]+`.
 #[must_use]
 pub fn is_symbol_text(bytes: &[u8]) -> bool {
@@ -51,7 +89,7 @@ pub fn java_string(bytes: &[u8], coder: u8) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_field_type, is_identifier, is_symbol_text, java_string};
+    use super::{is_field_type, is_identifier, is_symbol_text, java_string, parameter_slots};
 
     #[test]
     fn field_types() {
@@ -81,6 +119,25 @@ mod tests {
         );
         for bad in ["", "<init>", "a.b", "a/b", "[I"] {
             assert!(!is_identifier(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn parameter_slots_of_descriptors() {
+        assert_eq!(parameter_slots("()V"), Some(0));
+        assert_eq!(parameter_slots("(IJ[DLjava/lang/String;)Z"), Some(5));
+        assert_eq!(parameter_slots("([[J)[I"), Some(1));
+        for bad in [
+            "",
+            "V",
+            "(",
+            "(I",
+            "(I)",
+            "(X)V",
+            "(L;)V",
+            "(Ljava/lang/String)V",
+        ] {
+            assert_eq!(parameter_slots(bad), None, "{bad}");
         }
     }
 

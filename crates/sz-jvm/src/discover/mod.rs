@@ -9,11 +9,18 @@
 //!   methods of a `Klass` until a register holds a structure that passes the
 //!   checks ([`sz_emulator`]).
 //! - `FieldInfo` positions are found on `java.lang.Class`, whose fields are known.
+//! - Methods are reached the same way; their members are measured in [`methods`]
+//!   and [`const_method`].
+//! - What a class file header needs is in [`header`].
 //!
 //! The steps are in [`klass`] (members of `Klass` and of the mirror) and
 //! [`pool`] (constant pool, field array, `String`, `ClassLoader`).
 
+mod const_method;
+mod decoders;
+mod header;
 mod klass;
+mod methods;
 mod pool;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,22 +55,27 @@ pub fn discover(process: &Process, jvm: &LiveModule, jvm_sha256: &str) -> Result
     let threads = process.thread_environments()?;
     let emulator = Emulator::new(&memory, threads);
 
-    let rdata = jvm
-        .sections()?
-        .into_iter()
-        .find(|section| section.name == ".rdata")
-        .ok_or_else(|| Error::Layout("jvm.dll has no .rdata section".into()))?;
-    let rdata_start = jvm.base() + u64::from(rdata.rva);
-
-    let (class_space, raw) = klass_candidates(
-        process,
-        rdata_start..rdata_start + u64::from(rdata.virtual_size),
-    )?;
+    let sections = jvm.sections()?;
+    let section = |name: &str| {
+        sections
+            .iter()
+            .find(|section| section.name == name)
+            .map(|section| {
+                let start = jvm.base() + u64::from(section.rva);
+                start..start + u64::from(section.virtual_size)
+            })
+            .ok_or_else(|| Error::Layout(format!("jvm.dll has no {name} section")))
+    };
+    let vtables = section(".rdata")?;
+    let text = section(".text")?;
+    let (class_space, raw) = klass_candidates(process, vtables.clone())?;
 
     let discovery = Discovery {
         memory: &memory,
         emulator,
         class_space: class_space..class_space + CLASS_SPACE_SIZE,
+        text,
+        vtables,
         code: jvm.base()..jvm.base() + u64::from(jvm.size()),
     };
     discovery.run(raw, jvm_sha256)
@@ -73,11 +85,16 @@ struct Discovery<'m> {
     memory: &'m Memory<'m>,
     emulator: Emulator<'m>,
     class_space: std::ops::Range<u64>,
+    /// `.text` of `jvm.dll`, searched for copies of decoder functions.
+    text: std::ops::Range<u64>,
+    /// `.rdata` of `jvm.dll`, where C++ vtables are.
+    vtables: std::ops::Range<u64>,
     /// `jvm.dll` in memory: vtable entries outside it are not methods of the JVM.
     code: std::ops::Range<u64>,
 }
 
 impl Discovery<'_> {
+    #[allow(clippy::too_many_lines)] // one line per measured member of the layout
     fn run(&self, raw: Klasses, jvm_sha256: &str) -> Result<Layout> {
         // Klass ↔ mirror: keep only candidates whose mirror points back.
         let (klass_mirror, mirror_klass) = self.mirror(&raw)?;
@@ -119,6 +136,9 @@ impl Discovery<'_> {
         };
         let klass_field_count = self.field_count(&raw, &klasses, class_klass, &fields)?;
 
+        let header = self.header(&raw, &klasses, class_klass, klass_super)?;
+        let methods = self.methods(&raw, &klasses, class_klass, &pool, slot_constant_pool)?;
+
         let mirror_name = record.offset_of("name");
         let mirror_class_loader = record.offset_of("classLoader");
 
@@ -143,6 +163,9 @@ impl Discovery<'_> {
             klass_super,
             klass_array_element,
             klass_field_count,
+            klass_access_flags: header.access_flags,
+            klass_version: header.version,
+            klass_interfaces: header.interfaces,
             mirror_klass,
             mirror_name,
             mirror_class_loader,
@@ -164,6 +187,26 @@ impl Discovery<'_> {
             field_signature: record.signature,
             field_offset: record.offset,
             field_initval: record.initval,
+            slot_method_array: methods.slot_method_array,
+            klass_method_count: methods.klass_method_count,
+            method_const_method: methods.method_const_method,
+            const_method_constants: methods.const_method_constants,
+            const_method_size_of_parameters: methods.const_method_size_of_parameters,
+            method_flags: methods.method_flags,
+            method_name_decoder: methods.method_name_decoder,
+            method_signature_decoder: methods.method_signature_decoder,
+            method_i2i_entry: methods.method_i2i_entry,
+            method_from_interpreted_entry: methods.method_from_interpreted_entry,
+            method_from_compiled_entry: methods.method_from_compiled_entry,
+            method_code: methods.method_code,
+            method_native_function: methods.method_native_function,
+            method_code_size_decoder: methods.const_method.code_size_decoder,
+            const_method_size: methods.const_method.size,
+            const_method_code: methods.const_method.code,
+            const_method_flags: methods.const_method.flags,
+            const_method_max_stack: methods.const_method.max_stack,
+            const_method_max_locals: methods.const_method.max_locals,
+            const_method_stack_map: methods.const_method.stack_map,
         })
     }
 

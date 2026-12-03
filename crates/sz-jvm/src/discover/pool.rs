@@ -177,7 +177,7 @@ impl Discovery<'_> {
     }
 
     /// The `Utf8` entry `index` of `pool`, or `None` when it is not one.
-    fn symbol(&self, pool: &Pool, index: u16) -> Option<String> {
+    pub(super) fn symbol(&self, pool: &Pool, index: u16) -> Option<String> {
         let tags = self.memory.u64(pool.address + u64::from(pool.tags))?;
         if index == 0 || u32::from(index) >= self.memory.u32(tags)? {
             return None;

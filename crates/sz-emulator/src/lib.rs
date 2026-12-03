@@ -41,14 +41,23 @@ const REGISTERS: [RegisterX86; 15] = [
     RegisterX86::R15,
 ];
 
-/// Our own stack, outside anything the game maps; the return address points into it.
+/// Our own memory, outside anything the game maps: a stack whose return
+/// address ends the run, and a dummy object whose virtual methods all return
+/// at once (passed where a function wants an output stream).
 const ARENA: u64 = 0x1000_0000_0000;
-const ARENA_SIZE: usize = 0x10000;
+const ARENA_SIZE: usize = 0x20000;
 const STACK: u64 = ARENA + 0x8008;
 const RETURN: u64 = ARENA + 0xf000;
+const DUMMY_OBJECT: u64 = ARENA + 0x10000;
+const DUMMY_VTABLE: u64 = ARENA + 0x11000;
+const DUMMY_RETURN: u64 = ARENA + 0x11800;
+const DUMMY_SLOTS: usize = 64;
 
-/// Instructions one run may execute before it gives up.
-const INSTRUCTION_LIMIT: usize = 60_000;
+/// Instructions one run may execute before it gives up: watching registers,
+/// calling a small function, tracing a large one.
+const RUN_LIMIT: usize = 60_000;
+const CALL_LIMIT: usize = 20_000;
+const TRACE_LIMIT: usize = 200_000;
 
 /// Thread environments tried for one call before it gives up.
 const THREAD_LIMIT: usize = 49;
@@ -57,6 +66,13 @@ const THREAD_LIMIT: usize = 49;
 pub trait Source {
     /// The page at `base` (a multiple of [`PAGE`]), or `None` when it cannot be read.
     fn page(&self, base: u64) -> Option<Vec<u8>>;
+}
+
+/// One executed call instruction: where it went and RCX at that moment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Call {
+    pub target: u64,
+    pub rcx: u64,
 }
 
 pub struct Emulator<'s> {
@@ -94,14 +110,54 @@ impl<'s> Emulator<'s> {
         rcx: u64,
         mut stop: impl FnMut(&Registers) -> Option<T>,
     ) -> Option<T> {
-        let threads = self
-            .preferred
+        self.each_thread(|teb| self.watch(entry, rcx, teb, &mut stop))
+    }
+
+    /// Call `entry` with RCX = `rcx` (RDX = a dummy output stream) and return RAX
+    /// once it returns. `None` when it faults or runs too long in every thread environment.
+    pub fn call(&self, entry: u64, rcx: u64) -> Option<u64> {
+        self.each_thread(|teb| {
+            let mut machine = self.machine(entry, rcx, DUMMY_OBJECT, teb)?;
+            machine.emu_start(entry, RETURN, 0, CALL_LIMIT).ok()?;
+            let returned = machine.reg_read(RegisterX86::RIP).ok()? == RETURN;
+            returned.then(|| machine.reg_read(RegisterX86::RAX).ok())?
+        })
+    }
+
+    /// The calls `entry` makes, at any depth, when called like [`call`](Self::call).
+    ///
+    /// The first thread environment in which the function returns gives the list;
+    /// when it returns in none, the longest list.
+    pub fn trace_calls(&self, entry: u64, rcx: u64) -> Vec<Call> {
+        let mut best = Vec::new();
+        let threads: Vec<u64> = self.thread_order().collect();
+
+        for teb in threads {
+            let (calls, returned) = self.trace(entry, rcx, teb).unwrap_or_default();
+            if returned {
+                self.preferred.set(Some(teb));
+                return calls;
+            }
+            if calls.len() > best.len() {
+                best = calls;
+            }
+        }
+        best
+    }
+
+    fn thread_order(&self) -> impl Iterator<Item = u64> + '_ {
+        self.preferred
             .get()
             .into_iter()
-            .chain(self.threads.iter().copied());
+            .chain(self.threads.iter().copied())
+            .take(THREAD_LIMIT)
+    }
 
-        for teb in threads.take(THREAD_LIMIT) {
-            if let Some(value) = self.run_once(entry, rcx, teb, &mut stop) {
+    /// The first value `attempt` gives in one of the thread environments.
+    fn each_thread<T>(&self, mut attempt: impl FnMut(u64) -> Option<T>) -> Option<T> {
+        let threads: Vec<u64> = self.thread_order().collect();
+        for teb in threads {
+            if let Some(value) = attempt(teb) {
                 self.preferred.set(Some(teb));
                 return Some(value);
             }
@@ -109,7 +165,7 @@ impl<'s> Emulator<'s> {
         None
     }
 
-    fn run_once<T>(
+    fn watch<T>(
         &self,
         entry: u64,
         rcx: u64,
@@ -117,14 +173,91 @@ impl<'s> Emulator<'s> {
         stop: &mut dyn FnMut(&Registers) -> Option<T>,
     ) -> Option<T> {
         let found = RefCell::new(None);
+        let mut machine = self.machine(entry, rcx, 0, teb)?;
+
+        machine
+            .add_code_hook(1, 0, |machine, _, _| {
+                let mut registers = [0u64; 15];
+                for (value, register) in registers.iter_mut().zip(REGISTERS) {
+                    *value = machine.reg_read(register).unwrap_or(0);
+                }
+
+                if let Some(value) = stop(&registers) {
+                    *found.borrow_mut() = Some(value);
+                    let _ = machine.emu_stop();
+                }
+            })
+            .ok()?;
+
+        // Errors only mean the function went somewhere we cannot follow.
+        let _ = machine.emu_start(entry, RETURN, 0, RUN_LIMIT);
+        drop(machine);
+        found.into_inner()
+    }
+
+    /// Calls recorded in one run, and whether the function returned.
+    fn trace(&self, entry: u64, rcx: u64, teb: u64) -> Option<(Vec<Call>, bool)> {
+        let calls = RefCell::new(Vec::new());
+        // RCX at the last call instruction; the next instruction executed is its target.
+        let pending = Cell::new(None);
+        let mut machine = self.machine(entry, rcx, DUMMY_OBJECT, teb)?;
+
+        machine
+            .add_code_hook(1, 0, |machine, address, size| {
+                if let Some(rcx) = pending.take() {
+                    calls.borrow_mut().push(Call {
+                        target: address,
+                        rcx,
+                    });
+                }
+
+                let mut bytes = [0u8; 3];
+                let take = (size as usize).min(3);
+                if take < 2 || machine.mem_read(address, &mut bytes[..take]).is_err() {
+                    return;
+                }
+                // `call rel32` or `call r/m64` (FF /2), after an optional REX prefix.
+                let at = usize::from(bytes[0] & 0xf0 == 0x40);
+                let call = bytes[at] == 0xe8
+                    || (bytes[at] == 0xff && at + 1 < take && (bytes[at + 1] >> 3) & 7 == 2);
+                if call {
+                    pending.set(machine.reg_read(RegisterX86::RCX).ok());
+                }
+            })
+            .ok()?;
+
+        let finished = machine.emu_start(entry, RETURN, 0, TRACE_LIMIT).is_ok();
+        let returned = finished && machine.reg_read(RegisterX86::RIP).ok() == Some(RETURN);
+        drop(machine);
+        Some((calls.into_inner(), returned))
+    }
+
+    /// A fresh machine: our arena, RCX, RDX and GS set, pages of the game copied on demand.
+    fn machine<'m>(&self, entry: u64, rcx: u64, rdx: u64, teb: u64) -> Option<Unicorn<'m, ()>>
+    where
+        's: 'm,
+    {
         let source = self.source;
 
         let mut machine = Unicorn::new(Arch::X86, Mode::MODE_64).ok()?;
         machine.mem_map(ARENA, ARENA_SIZE, Permission::ALL).ok()?;
         machine.mem_write(STACK, &RETURN.to_le_bytes()).ok()?;
+        machine
+            .mem_write(DUMMY_OBJECT, &DUMMY_VTABLE.to_le_bytes())
+            .ok()?;
+        machine
+            .mem_write(
+                DUMMY_VTABLE,
+                &DUMMY_RETURN.to_le_bytes().repeat(DUMMY_SLOTS),
+            )
+            .ok()?;
+        machine.mem_write(DUMMY_RETURN, &[0xc3]).ok()?;
+
         machine.reg_write(RegisterX86::RSP, STACK).ok()?;
         machine.reg_write(RegisterX86::RCX, rcx).ok()?;
+        machine.reg_write(RegisterX86::RDX, rdx).ok()?;
         machine.reg_write(RegisterX86::GS_BASE, teb).ok()?;
+        machine.reg_write(RegisterX86::RIP, entry).ok()?;
 
         // Copy every page the access touches; a page already mapped is only rewritten.
         machine
@@ -151,24 +284,7 @@ impl<'s> Emulator<'s> {
             )
             .ok()?;
 
-        machine
-            .add_code_hook(1, 0, |machine, _, _| {
-                let mut registers = [0u64; 15];
-                for (value, register) in registers.iter_mut().zip(REGISTERS) {
-                    *value = machine.reg_read(register).unwrap_or(0);
-                }
-
-                if let Some(value) = stop(&registers) {
-                    *found.borrow_mut() = Some(value);
-                    let _ = machine.emu_stop();
-                }
-            })
-            .ok()?;
-
-        // Errors only mean the function went somewhere we cannot follow.
-        let _ = machine.emu_start(entry, RETURN, 0, INSTRUCTION_LIMIT);
-        drop(machine);
-        found.into_inner()
+        Some(machine)
     }
 }
 
@@ -176,7 +292,7 @@ impl<'s> Emulator<'s> {
 mod tests {
     use std::collections::HashMap;
 
-    use super::{Emulator, PAGE_BYTES, Source};
+    use super::{Call, Emulator, PAGE_BYTES, Source};
 
     struct Pages(HashMap<u64, Vec<u8>>);
 
@@ -223,6 +339,33 @@ mod tests {
         let emulator = Emulator::new(&game, vec![0, 0x10]);
 
         assert_eq!(emulator.run(CODE, DATA, |_| None::<()>), None);
+    }
+
+    #[test]
+    fn call_returns_rax() {
+        let game = game();
+        let emulator = Emulator::new(&game, vec![0]);
+
+        assert_eq!(emulator.call(CODE, DATA), Some(0x1234));
+        assert_eq!(emulator.call(CODE, 0x5000_0000), None, "the read faults");
+    }
+
+    #[test]
+    fn traces_calls_with_their_rcx() {
+        // CODE + 0x20: `mov rcx, rdx; call CODE; ret` with RDX = DATA passed through RCX.
+        let mut game = game();
+        let page = game.0.get_mut(&CODE).unwrap();
+        page[0x20..0x29].copy_from_slice(&[0x48, 0x89, 0xd1, 0xe8, 0xd8, 0xff, 0xff, 0xff, 0xc3]);
+        let emulator = Emulator::new(&game, vec![0]);
+
+        let calls = emulator.trace_calls(CODE + 0x20, 7);
+        assert_eq!(
+            calls,
+            [Call {
+                target: CODE,
+                rcx: super::DUMMY_OBJECT
+            }]
+        );
     }
 
     #[test]

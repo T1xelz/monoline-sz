@@ -24,8 +24,9 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT, MEM_FREE, MEM_PRIVATE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_GUARD,
-    PAGE_NOACCESS, VirtualQueryEx,
+    MEM_COMMIT, MEM_FREE, MEM_PRIVATE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE,
+    PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOACCESS,
+    VirtualQueryEx,
 };
 use windows_sys::Win32::System::Threading::{
     OpenProcess, OpenThread, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ, THREAD_QUERY_INFORMATION,
@@ -292,6 +293,14 @@ impl Region {
         self.state == MEM_COMMIT
             && self.protect != 0
             && self.protect & (PAGE_NOACCESS | PAGE_GUARD) == 0
+    }
+
+    /// Committed code: some execute right, no guard page.
+    #[must_use]
+    pub fn is_executable(&self) -> bool {
+        let execute =
+            PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+        self.is_readable() && self.protect & execute != 0
     }
 
     /// Address space set aside but not backed by memory yet.

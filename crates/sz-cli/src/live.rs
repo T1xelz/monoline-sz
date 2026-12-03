@@ -186,6 +186,25 @@ fn show_class(jvm: &Jvm, klass: u64) -> Result<()> {
             field.offset, field.flags, field.descriptor, field.name
         );
     }
+
+    let methods = jvm.declared_methods(klass)?;
+    println!("  methods     {}", methods.len());
+    for method in &methods {
+        let code = method.code.as_ref().map_or(String::new(), |code| {
+            format!(
+                "  [code {}, stack {}, locals {}, handlers {}, stack map {}]",
+                code.bytes.len(),
+                code.max_stack,
+                code.max_locals,
+                code.handlers.len(),
+                code.stack_map.len()
+            )
+        });
+        println!(
+            "    {:04x}  {}{}{code}",
+            method.flags, method.name, method.descriptor
+        );
+    }
     Ok(())
 }
 
