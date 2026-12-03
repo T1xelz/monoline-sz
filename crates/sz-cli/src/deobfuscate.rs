@@ -502,7 +502,7 @@ fn run_tool<T: DeserializeOwned>(
 
 /// JDK 25, which the tool is built for: `SZ_JAVA_HOME`, or the newest Temurin 25
 /// that `winget configure` installs. `None` leaves `JAVA_HOME` as it is.
-fn java_home() -> Option<PathBuf> {
+pub(crate) fn java_home() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("SZ_JAVA_HOME") {
         return Some(PathBuf::from(path));
     }

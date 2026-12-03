@@ -1,4 +1,4 @@
-// JVM parts of the project: deobfuscation (Java, narumi plugins) and, later, the remapper (Kotlin).
+// JVM parts of the project: deobfuscation (Java, narumi plugins) and the remapper (Kotlin).
 rootProject.name = "sz-jvm"
 
 dependencyResolutionManagement {
@@ -10,3 +10,4 @@ dependencyResolutionManagement {
 }
 
 include("deobfuscator")
+include("remapper")

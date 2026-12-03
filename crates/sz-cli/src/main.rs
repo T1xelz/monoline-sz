@@ -8,6 +8,7 @@ mod deobfuscate;
 mod jar;
 mod live;
 mod patch;
+mod remap;
 mod runtime;
 mod tables;
 
@@ -37,6 +38,9 @@ enum Command {
 
     /// Step 2: fix and deobfuscate the jars of sz decode.
     Deobfuscate(deobfuscate::Arguments),
+
+    /// Step 4: find the game's classes and members in the jars of sz deobfuscate, write mappings.
+    Remap(remap::Arguments),
 
     /// The tables of jvm.dll that decoding needs: status, check, snapshot.
     #[command(subcommand)]
@@ -100,6 +104,7 @@ fn main() -> Result<()> {
         }
         Command::Decode(arguments) => decode::run(&arguments),
         Command::Deobfuscate(arguments) => deobfuscate::run(&arguments),
+        Command::Remap(arguments) => remap::run(&arguments),
         Command::Tables(command) => tables::run(&command),
         Command::Live(command) => live::run(&command),
     }

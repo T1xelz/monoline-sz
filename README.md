@@ -29,6 +29,16 @@ cargo run --release -p sz-cli -- build --game "C:\Program Files (x86)\Steam\stea
 варианте, который игра загрузила; результат в `out/runtime/deobfuscate`
 ([живая игра](docs/live.md)).
 
+## Найти классы игры
+
+```powershell
+cargo run --release -p sz-cli -- remap
+```
+
+По классам из `out/deobfuscate` находит классы, методы и поля игры
+(`Minecraft`, `Entity`, `World`…) по поведению и пишет маппинги в
+`out/remap`: [docs/remapper.md](docs/remapper.md).
+
 ## Читать запущенную игру
 
 ```powershell

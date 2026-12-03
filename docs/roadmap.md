@@ -19,8 +19,8 @@ GUI — окно поверх всего
 |---|---|---|---|---|
 | 1 ✓ | Расшифровка архива классов и инструмент снятия таблиц | Rust | Вход всего проекта. Небольшая самодостаточная часть, результат проверяется побайтно со старой сборкой. На ней же устанавливается, как мы пишем и проверяем код. Схема: [archive-decoder.md](archive-decoder.md) | `class-repairing/szdeob/decoder`, `class-repairing/native/archive_cipher` |
 | 2 ✓ | Восстановление и деобфускация | Rust управляет, Java для плагинов narumi | Превращает расшифрованное в чистый `final.jar`. Сюда же переезжают JVM-исправления старой стадии 01: `castore`/`sastore` по типу массива и удаление защитных `nop`. Схема: [deobfuscation.md](deobfuscation.md) | `class-repairing/szdeob/stages`, `class-repairing/szdeob/java` |
-| 3 | Чтение и правка живой игры | Rust | Самая рискованная часть, делается на готовой основе; от mappings не зависит | `jvm-tools` |
-| 4 | remapper | Kotlin | Нужен `final.jar`, выдаёт mappings | `remapper` |
+| 3 ✓ | Чтение и правка живой игры | Rust | Самая рискованная часть, делается на готовой основе; от mappings не зависит | `jvm-tools` |
+| 4 ✓ | remapper | Kotlin | Нужен `final.jar`, выдаёт mappings. Схема и результат: [remapper.md](remapper.md) | `remapper` |
 | 5 | GUI | Rust | Оболочка над готовым | `gui` |
 | 6 | jvm-native | C++ | Нужны mappings; наименее важная часть, поэтому последняя | `jvm-native` |
 
