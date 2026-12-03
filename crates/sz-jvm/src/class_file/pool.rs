@@ -43,6 +43,8 @@ enum Entry {
 /// The pool of a class file being written.
 pub(super) struct ClassPool {
     entries: Vec<Entry>,
+    /// Entries of the pool in the game; the ones after are added for the class file.
+    live: u16,
     /// The first index of each entry.
     indices: HashMap<Entry, u16>,
 }
@@ -78,6 +80,7 @@ impl ClassPool {
 
         let mut pool = Self {
             entries: vec![Entry::Empty; length],
+            live: u16::try_from(length).expect("held under MAX_ENTRIES"),
             indices: HashMap::new(),
         };
         let symbol = |index: usize| {
@@ -130,6 +133,10 @@ impl ClassPool {
             pool.set(index, entry);
         }
         Ok(pool)
+    }
+
+    pub fn live_entries(&self) -> u16 {
+        self.live
     }
 
     fn set(&mut self, index: usize, entry: Entry) {

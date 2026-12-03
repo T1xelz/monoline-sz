@@ -43,6 +43,8 @@ pub struct Method {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Code {
+    /// Where the bytecode is in the game's memory.
+    pub address: u64,
     /// Bytecode as the game's interpreter runs it (protected opcodes, rewritten operands).
     pub bytes: Vec<u8>,
     pub max_stack: u16,
@@ -256,6 +258,7 @@ impl MethodReader<'_, '_> {
         };
 
         Ok(Code {
+            address: const_method + start,
             bytes,
             max_stack: u16_at(header, layout.const_method_max_stack as usize),
             max_locals: u16_at(header, layout.const_method_max_locals as usize),

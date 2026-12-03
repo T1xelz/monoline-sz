@@ -11,11 +11,11 @@
 mod linked;
 mod pool;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use sz_archive::Format;
 use sz_archive::record::Pool;
-use sz_archive::record::runtime::{RuntimeCode, code_attribute};
+use sz_archive::record::runtime::{Linked, RuntimeCode, code_attribute};
 
 use crate::memory::{Memory, u16_at, u64_at};
 use crate::{Error, Field, Jvm, Method, Result};
@@ -33,6 +33,16 @@ const MAJOR_VERSIONS: std::ops::RangeInclusive<u16> = 45..=53;
 
 const MAGIC: u32 = 0xcafe_babe;
 
+/// What the code of a loaded class names: its constant pool and caches.
+pub struct CodePool {
+    /// The pool, then the entries its class file adds (names of classes).
+    pub pool: Pool,
+    /// Entries of the pool in the game: code can name only these.
+    pub live_entries: u16,
+    /// `None` before the class is linked.
+    pub linked: Option<Linked>,
+}
+
 impl Jvm {
     /// The class file of `klass`. `format` is the record format of this
     /// `jvm.dll` build: the interpreter runs its custom opcodes.
@@ -41,6 +51,22 @@ impl Jvm {
     ///
     /// The class cannot be read, or holds something a class file cannot.
     pub fn class_file(&self, klass: u64, format: &Format) -> Result<Vec<u8>> {
+        self.class_file_with(klass, format, &HashMap::new())
+    }
+
+    /// The class file of `klass` as it would be with the code of some methods
+    /// replaced: `bodies` maps a `Method` address to its new code. The other
+    /// tables of those methods stay as they are.
+    ///
+    /// # Errors
+    ///
+    /// As [`Jvm::class_file`]; a new body that the tables do not fit is one.
+    pub fn class_file_with(
+        &self,
+        klass: u64,
+        format: &Format,
+        bodies: &HashMap<u64, Vec<u8>>,
+    ) -> Result<Vec<u8>> {
         let memory = Memory::new(&self.process);
         let layout = self.layout();
         let unreadable = || Error::ClassFile(format!("Klass at {klass:#x} cannot be read"));
@@ -95,7 +121,7 @@ impl Jvm {
                         })
                         .collect();
                     let runtime = RuntimeCode {
-                        bytes: &code.bytes,
+                        bytes: bodies.get(&method.address).unwrap_or(&code.bytes),
                         max_stack: code.max_stack,
                         max_locals: code.max_locals,
                         stack_map: &code.stack_map,
@@ -125,6 +151,22 @@ impl Jvm {
         out.extend_from_slice(&members);
         out.extend_from_slice(&0u16.to_be_bytes()); // no class attributes
         Ok(out)
+    }
+
+    /// The constant pool of `klass` and its caches.
+    ///
+    /// # Errors
+    ///
+    /// The pool cannot be read.
+    pub fn code_pool(&self, klass: u64) -> Result<CodePool> {
+        let memory = Memory::new(&self.process);
+        let address = self.constant_pool(klass)?;
+        let pool = ClassPool::read(self, &memory, address)?;
+        Ok(CodePool {
+            pool: Pool::parse(&pool.encode()?)?,
+            live_entries: pool.live_entries(),
+            linked: self.linked(&memory, address)?,
+        })
     }
 
     /// Access flags, this class, the superclass and the declared interfaces.

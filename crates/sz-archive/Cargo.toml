@@ -16,6 +16,7 @@ toml.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
+cafebabe.workspace = true
 proptest.workspace = true
 sha2.workspace = true
 

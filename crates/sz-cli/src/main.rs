@@ -7,6 +7,7 @@ mod decode;
 mod deobfuscate;
 mod jar;
 mod live;
+mod patch;
 mod runtime;
 mod tables;
 

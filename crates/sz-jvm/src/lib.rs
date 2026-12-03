@@ -23,6 +23,7 @@ use std::path::Path;
 
 use sz_process::{LiveModule, Process};
 
+pub use class_file::CodePool;
 pub use classes::{LoadedClass, system_loader_classes};
 pub use discover::discover;
 pub use fields::Field;

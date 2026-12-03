@@ -14,6 +14,7 @@
 //! - `attributes.rs`: checking and relocating the other attributes.
 //! - `annotations.rs`: annotation attributes.
 //! - `runtime.rs`: code the game's interpreter runs, read from the live game.
+//! - `encode.rs`: standard code → code the game's interpreter runs.
 //! - `format.rs`: the format description.
 //! - `formula.rs`: formulas of the format description.
 
@@ -29,6 +30,7 @@ macro_rules! ensure {
 mod annotations;
 mod attributes;
 mod code;
+pub mod encode;
 pub mod format;
 mod formula;
 mod pool;

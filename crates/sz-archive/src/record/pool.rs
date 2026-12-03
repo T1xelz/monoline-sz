@@ -30,9 +30,8 @@ enum Entry {
     /// Index 0, and the slot after a Long or Double.
     Empty,
     Utf8(Vec<u8>),
-    Integer,
-    Float,
-    Wide(u8),
+    /// Integer, Float, Long or Double: the tag and the big-endian value.
+    Number(u8, Vec<u8>),
     Class(u16),
     String(u16),
     Pair(u8, u16, u16),
@@ -43,9 +42,7 @@ impl Entry {
         match self {
             Self::Empty => 0,
             Self::Utf8(_) => UTF8,
-            Self::Integer => INTEGER,
-            Self::Float => FLOAT,
-            Self::Wide(tag) | Self::Pair(tag, _, _) => *tag,
+            Self::Number(tag, _) | Self::Pair(tag, _, _) => *tag,
             Self::Class(_) => CLASS,
             Self::String(_) => STRING,
         }
@@ -63,6 +60,28 @@ impl Pool {
     /// The bytes are not a pool of the entries a class file without
     /// `invokedynamic` holds, or an entry points at one of the wrong kind.
     pub fn parse(encoded: &[u8]) -> Result<Self> {
+        let (pool, length) = Self::parse_prefix(encoded)?;
+        ensure!(
+            length == encoded.len(),
+            "constant pool does not end where its count says"
+        );
+        Ok(pool)
+    }
+
+    /// The pool of a class file (`class` from the magic on).
+    ///
+    /// # Errors
+    ///
+    /// As [`Pool::parse`].
+    pub fn of_class(class: &[u8]) -> Result<Self> {
+        let encoded = class
+            .get(8..)
+            .ok_or_else(|| Error::Record("class file is cut short".to_owned()))?;
+        Ok(Self::parse_prefix(encoded)?.0)
+    }
+
+    /// A pool at the start of `encoded`, and its length in bytes.
+    fn parse_prefix(encoded: &[u8]) -> Result<(Self, usize)> {
         let short = || Error::Record("constant pool is cut short".to_owned());
         let word = |at: usize| {
             encoded
@@ -84,9 +103,11 @@ impl Pool {
                         .ok_or_else(short)?;
                     (Entry::Utf8(text.to_vec()), 2 + length)
                 }
-                INTEGER => (Entry::Integer, 4),
-                FLOAT => (Entry::Float, 4),
-                LONG | DOUBLE => (Entry::Wide(tag), 8),
+                INTEGER | FLOAT | LONG | DOUBLE => {
+                    let width = if matches!(tag, LONG | DOUBLE) { 8 } else { 4 };
+                    let value = encoded.get(cursor..cursor + width).ok_or_else(short)?;
+                    (Entry::Number(tag, value.to_vec()), width)
+                }
                 CLASS => (Entry::Class(word(cursor)?), 2),
                 STRING => (Entry::String(word(cursor)?), 2),
                 FIELD | METHOD | INTERFACE_METHOD | NAME_AND_TYPE => {
@@ -103,20 +124,26 @@ impl Pool {
                 return Err(short());
             }
             cursor += length;
-            let wide = matches!(entry, Entry::Wide(_));
+            let wide = matches!(entry, Entry::Number(LONG | DOUBLE, _));
             entries.push(entry);
             if wide {
                 entries.push(Entry::Empty);
             }
         }
         ensure!(
-            entries.len() == count && cursor == encoded.len(),
+            entries.len() == count,
             "constant pool does not end where its count says"
         );
 
         let pool = Self(entries);
         check_references(&pool)?;
-        Ok(pool)
+        Ok((pool, cursor))
+    }
+
+    /// Entries, index 0 included: the count of the class file.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.0.len()
     }
 
     /// Tag of entry `index`, or `None` outside the pool.
@@ -138,6 +165,42 @@ impl Pool {
             self.tag(index)
         );
         Ok(())
+    }
+
+    /// What entry `index` holds, with the entries it names in place of their
+    /// indexes: equal keys mean equal constants in any two pools. `None` for
+    /// an index outside the pool or an empty slot.
+    #[must_use]
+    pub fn key(&self, index: u16) -> Option<Vec<u8>> {
+        let mut key = Vec::new();
+        self.write_key(index, &mut key).then_some(key)
+    }
+
+    /// Append the key of entry `index`. Texts carry their length, so keys
+    /// written one after another stay apart. References only go from member
+    /// to class and name-and-type to text ([`check_references`]), so this ends.
+    fn write_key(&self, index: u16, key: &mut Vec<u8>) -> bool {
+        let Some(entry) = self.0.get(usize::from(index)).filter(|_| index > 0) else {
+            return false;
+        };
+        key.push(entry.tag());
+        match entry {
+            Entry::Empty => false,
+            Entry::Utf8(text) => {
+                let length = u32::try_from(text.len()).expect("texts are short");
+                key.extend_from_slice(&length.to_be_bytes());
+                key.extend_from_slice(text);
+                true
+            }
+            Entry::Number(_, value) => {
+                key.extend_from_slice(value);
+                true
+            }
+            Entry::Class(name) | Entry::String(name) => self.write_key(*name, key),
+            Entry::Pair(_, first, second) => {
+                self.write_key(*first, key) && self.write_key(*second, key)
+            }
+        }
     }
 
     pub(crate) fn utf8(&self, index: u16) -> Result<&[u8]> {
@@ -183,7 +246,7 @@ pub(crate) fn read(
         let index = entries.len();
         let entry = read_entry(stream, count, index, tables, format, &mut encoded)?;
 
-        let wide = matches!(entry, Entry::Wide(_));
+        let wide = matches!(entry, Entry::Number(LONG | DOUBLE, _));
         entries.push(entry);
         if wide {
             ensure!(
@@ -223,7 +286,7 @@ fn read_entry(
         let value = pool.integer.apply32(stream.u32()?);
         encoded.push(INTEGER);
         encoded.extend_from_slice(&value.to_be_bytes());
-        return Ok(Entry::Integer);
+        return Ok(Entry::Number(INTEGER, value.to_be_bytes().to_vec()));
     }
 
     // Every other entry: a variant byte, then the scrambling the pair selects.
@@ -269,14 +332,15 @@ fn read_entry(
         let bits = formula.apply32(stream.u32()?);
         encoded.push(FLOAT);
         encoded.extend_from_slice(&bits.to_be_bytes());
-        return Ok(Entry::Float);
+        return Ok(Entry::Number(FLOAT, bits.to_be_bytes().to_vec()));
     }
 
     if tag == tags.long || tag == tags.double {
         let standard = if tag == tags.long { LONG } else { DOUBLE };
         encoded.push(standard);
         stream.take_into(8, encoded)?;
-        return Ok(Entry::Wide(standard));
+        let value = encoded[encoded.len() - 8..].to_vec();
+        return Ok(Entry::Number(standard, value));
     }
 
     if let Some(pair) = pool.pairs.get(&key) {

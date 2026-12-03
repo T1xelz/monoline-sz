@@ -76,7 +76,7 @@ struct Failure {
 
 /// The JSON line `sz-deobfuscator check` prints.
 #[derive(Debug, Deserialize, Serialize)]
-struct CheckReport {
+pub(crate) struct CheckReport {
     classes: usize,
     variant_classes: usize,
 
@@ -117,7 +117,7 @@ struct RemainingReads {
 
 /// The JSON line `sz-deobfuscator verify` prints.
 #[derive(Debug, Deserialize, Serialize)]
-struct VerifyReport {
+pub(crate) struct VerifyReport {
     classes: usize,
     linked: usize,
 
@@ -303,7 +303,7 @@ fn steps(
 }
 
 /// Run `sz-deobfuscator check` on the base jar (first) and the variants; problems fail the run.
-fn check(label: &str, tool: &Path, jars: &[PathBuf]) -> Result<CheckReport> {
+pub(crate) fn check(label: &str, tool: &Path, jars: &[PathBuf]) -> Result<CheckReport> {
     let mut arguments: Vec<OsString> = vec!["check".into(), jars[0].clone().into()];
     for jar in &jars[1..] {
         arguments.push("--variant".into());
@@ -324,7 +324,7 @@ fn check(label: &str, tool: &Path, jars: &[PathBuf]) -> Result<CheckReport> {
 }
 
 /// Run `sz-deobfuscator verify` on one jar; problems fail the run.
-fn verify(
+pub(crate) fn verify(
     tool: &Path,
     name: &str,
     jar: &Path,

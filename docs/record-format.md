@@ -173,6 +173,9 @@ aload_getfield = [0xe0, 0xe4, 0xf9]           # aload_0, getfield
 0xd7 = [3, 0xb4]
 ```
 
+Обратно (для правки в памяти) — [`record/encode.rs`](../crates/sz-archive/src/record/encode.rs):
+свой опкод подбирается по таблице `[opcodes]` и проверяется переводом назад.
+
 Перевод — [`record/runtime.rs`](../crates/sz-archive/src/record/runtime.rs):
 `code_attribute` берёт код, таблицу исключений и карту стека метода и
 номера пула из кэшей класса (`Linked`, у несвязанного класса их нет и

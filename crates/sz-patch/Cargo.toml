@@ -1,0 +1,16 @@
+[package]
+name = "sz-patch"
+version = "0.1.0"
+description = "Patch method bodies of a class loaded in the game"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cafebabe.workspace = true
+sz-archive.workspace = true
+sz-jvm.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

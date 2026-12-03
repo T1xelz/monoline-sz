@@ -142,8 +142,8 @@ enum Combined {
 
 /// What the translation needs for code the interpreter runs.
 pub(crate) struct Live<'l> {
-    opcodes: &'l Runtime,
-    linked: Option<&'l Linked>,
+    pub opcodes: &'l Runtime,
+    pub linked: Option<&'l Linked>,
 }
 
 impl Live<'_> {

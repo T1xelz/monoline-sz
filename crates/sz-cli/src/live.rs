@@ -1,4 +1,4 @@
-//! `sz live`: read the running game. Nothing is written to it.
+//! `sz live`: read the running game. Nothing is written to it (`patch` plans only).
 
 use std::path::PathBuf;
 
@@ -8,6 +8,8 @@ use indicatif::{ProgressBar, ProgressStyle};
 use sz_archive::Format;
 use sz_jvm::{Jvm, Layout, Object, Origin, Value};
 use sz_process::{LiveModule, Process};
+
+use crate::patch;
 
 /// Failed classes listed by `sz live dump`; the rest are only counted.
 const FAILURES_SHOWN: usize = 20;
@@ -77,6 +79,9 @@ pub enum Command {
         #[arg(long, conflicts_with = "classes")]
         all: bool,
     },
+
+    /// New bodies for methods of a loaded class, from an edited class file.
+    Patch(patch::Arguments),
 
     /// A Java object: its class and field values; strings and arrays too.
     Object {
@@ -190,6 +195,7 @@ pub fn run(command: &Command) -> Result<()> {
                 }
             }
         }
+        Command::Patch(arguments) => patch::run(arguments),
     }
 }
 
