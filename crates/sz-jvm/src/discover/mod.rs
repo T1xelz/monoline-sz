@@ -11,7 +11,8 @@
 //! - `FieldInfo` positions are found on `java.lang.Class`, whose fields are known.
 //! - Methods are reached the same way; their members are measured in [`methods`]
 //!   and [`const_method`].
-//! - What a class file header needs is in [`header`].
+//! - What a class file header needs is in [`header`]; the renumbered constant
+//!   pool tags in [`pool_tags`].
 //!
 //! The steps are in [`klass`] (members of `Klass` and of the mirror) and
 //! [`pool`] (constant pool, field array, `String`, `ClassLoader`).
@@ -22,6 +23,8 @@ mod header;
 mod klass;
 mod methods;
 mod pool;
+mod pool_cache;
+mod pool_tags;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -138,6 +141,18 @@ impl Discovery<'_> {
 
         let header = self.header(&raw, &klasses, class_klass, klass_super)?;
         let methods = self.methods(&raw, &klasses, class_klass, &pool, slot_constant_pool)?;
+        let instances = Self::instance_classes(&raw, &klasses, 0, klasses.len());
+        let inputs = pool_tags::Inputs {
+            instances: &instances,
+            pool: &pool,
+            fields: &fields,
+            slot_constant_pool,
+            klass_access_flags: header.access_flags,
+            klass_field_count,
+        };
+        let pools = self.sample_pools(&inputs);
+        let tags = self.pool_tags(&pools, &inputs)?;
+        let cache = self.pool_cache(&pools, &pool, &tags)?;
 
         let mirror_name = record.offset_of("name");
         let mirror_class_loader = record.offset_of("classLoader");
@@ -178,6 +193,23 @@ impl Discovery<'_> {
             cp_holder: pool.holder,
             cp_symbols: pool.symbols,
             cp_utf8_tag: pool.utf8_tag,
+            cp_class_tag: tags.class,
+            cp_unresolved_class_tag: tags.unresolved_class,
+            cp_string_tag: tags.string,
+            cp_integer_tag: tags.integer,
+            cp_float_tag: tags.float,
+            cp_long_tag: tags.long,
+            cp_double_tag: tags.double,
+            cp_field_tag: tags.field,
+            cp_method_tag: tags.method,
+            cp_interface_method_tag: tags.interface_method,
+            cp_name_and_type_tag: tags.name_and_type,
+            cp_cache: cache.pool_cache,
+            cp_reference_map: cache.reference_map,
+            cache_pool: cache.pool,
+            cache_length: cache.length,
+            cache_first_index: cache.first_index,
+            cache_stride: cache.stride,
             symbol_header: pool.symbol_header,
             slot_constant_pool,
             slot_field_array,

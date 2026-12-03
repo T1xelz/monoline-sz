@@ -922,6 +922,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "sz-archive",
  "sz-emulator",
  "sz-process",
  "thiserror",

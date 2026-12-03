@@ -3,10 +3,12 @@
 //! - [`Layout`]: where the JVM keeps the members of its structures, measured on
 //!   the running game ([`discover`]) and saved per `jvm.dll` build.
 //! - [`system_loader_classes`]: the game's own classes.
-//! - [`Jvm`]: names of any class, fields, methods, values of statics and objects.
+//! - [`Jvm`]: names of any class, fields, methods, values of statics and objects,
+//!   class files of loaded classes.
 //!
 //! Only reading: nothing here writes to the game.
 
+mod class_file;
 mod classes;
 mod discover;
 mod fields;
@@ -98,6 +100,12 @@ pub enum Error {
 
     #[error("system classes: {0}")]
     Classes(String),
+
+    #[error("class file: {0}")]
+    ClassFile(String),
+
+    #[error(transparent)]
+    Archive(#[from] sz_archive::Error),
 
     #[error(transparent)]
     Process(#[from] sz_process::Error),

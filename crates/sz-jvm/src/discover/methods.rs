@@ -500,7 +500,7 @@ impl Discovery<'_> {
     }
 
     /// A sample of about `wanted` classes other than `skip` that have instances (layout helper > 0).
-    fn instance_classes(
+    pub(super) fn instance_classes(
         raw: &Klasses,
         klasses: &BTreeSet<u64>,
         skip: u64,

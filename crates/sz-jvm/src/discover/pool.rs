@@ -165,7 +165,7 @@ impl Discovery<'_> {
     }
 
     /// Text of a `Symbol`: u16 length at the start, UTF-8 bytes after the header.
-    fn symbol_text(&self, symbol: u64, header: u32) -> Option<String> {
+    pub(super) fn symbol_text(&self, symbol: u64, header: u32) -> Option<String> {
         let length = self.memory.u16(symbol)?;
         let bytes = if length == 0 {
             Vec::new()
@@ -358,6 +358,33 @@ impl Discovery<'_> {
                         name,
                         (u32::from(word(record.offset) >> 2), word(record.flags)),
                     );
+                }
+                _ => break,
+            }
+        }
+        Some(out)
+    }
+
+    /// `(descriptor, ConstantValue index)` of the fields of `klass` that have a constant value.
+    pub(super) fn field_constants(
+        &self,
+        klass: u64,
+        fields: &Fields,
+    ) -> Option<Vec<(String, u16)>> {
+        let pool = self.constant_pool_at(klass, fields.slot_constant_pool)?;
+        let array = self.field_array_at(klass, &pool, fields.slot_field_array)?;
+        let words = self.words(array).ok()?;
+        let record = fields.record;
+        let stride = record.stride as usize;
+
+        let mut out = Vec::new();
+        for start in (0..=words.len().saturating_sub(stride)).step_by(stride) {
+            let word = |at: u32| words[start + at as usize];
+            match self.symbol(&pool, word(record.signature)) {
+                Some(signature) if names::is_field_type(&signature) => {
+                    if word(record.initval) != 0 {
+                        out.push((signature, word(record.initval)));
+                    }
                 }
                 _ => break,
             }

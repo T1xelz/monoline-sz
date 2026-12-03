@@ -6,8 +6,8 @@
 //! ranges and a byte substitution applied to the stream ahead of the cursor,
 //! then a formula for each index the entry holds.
 
-use crate::Result;
 use crate::tables::{ParserKey, Tables};
+use crate::{Error, Result};
 
 use super::Stream;
 use super::format::Format;
@@ -53,16 +53,84 @@ impl Entry {
 }
 
 /// The decoded pool, for checking the indices the rest of the class uses.
-pub(crate) struct Pool(Vec<Entry>);
+pub struct Pool(Vec<Entry>);
 
 impl Pool {
+    /// A pool in the standard class-file encoding, count included.
+    ///
+    /// # Errors
+    ///
+    /// The bytes are not a pool of the entries a class file without
+    /// `invokedynamic` holds, or an entry points at one of the wrong kind.
+    pub fn parse(encoded: &[u8]) -> Result<Self> {
+        let short = || Error::Record("constant pool is cut short".to_owned());
+        let word = |at: usize| {
+            encoded
+                .get(at..at + 2)
+                .map(|bytes| u16::from_be_bytes([bytes[0], bytes[1]]))
+                .ok_or_else(short)
+        };
+        let count = usize::from(word(0)?);
+        let mut entries = vec![Entry::Empty];
+        let mut cursor = 2;
+        while entries.len() < count {
+            let tag = *encoded.get(cursor).ok_or_else(short)?;
+            cursor += 1;
+            let (entry, length) = match tag {
+                UTF8 => {
+                    let length = usize::from(word(cursor)?);
+                    let text = encoded
+                        .get(cursor + 2..cursor + 2 + length)
+                        .ok_or_else(short)?;
+                    (Entry::Utf8(text.to_vec()), 2 + length)
+                }
+                INTEGER => (Entry::Integer, 4),
+                FLOAT => (Entry::Float, 4),
+                LONG | DOUBLE => (Entry::Wide(tag), 8),
+                CLASS => (Entry::Class(word(cursor)?), 2),
+                STRING => (Entry::String(word(cursor)?), 2),
+                FIELD | METHOD | INTERFACE_METHOD | NAME_AND_TYPE => {
+                    (Entry::Pair(tag, word(cursor)?, word(cursor + 2)?), 4)
+                }
+                _ => {
+                    return Err(Error::Record(format!(
+                        "constant pool entry {} has tag {tag}",
+                        entries.len()
+                    )));
+                }
+            };
+            if cursor + length > encoded.len() {
+                return Err(short());
+            }
+            cursor += length;
+            let wide = matches!(entry, Entry::Wide(_));
+            entries.push(entry);
+            if wide {
+                entries.push(Entry::Empty);
+            }
+        }
+        ensure!(
+            entries.len() == count && cursor == encoded.len(),
+            "constant pool does not end where its count says"
+        );
+
+        let pool = Self(entries);
+        check_references(&pool)?;
+        Ok(pool)
+    }
+
     /// Tag of entry `index`, or `None` outside the pool.
+    #[must_use]
     pub fn tag(&self, index: u16) -> Option<u8> {
         let index = usize::from(index);
         (index > 0 && index < self.0.len()).then(|| self.0[index].tag())
     }
 
     /// Check that entry `index` exists and has the standard `tag`.
+    ///
+    /// # Errors
+    ///
+    /// It does not, and the message says what it is.
     pub fn check(&self, index: u16, tag: u8) -> Result<()> {
         ensure!(
             self.tag(index) == Some(tag),
@@ -72,7 +140,7 @@ impl Pool {
         Ok(())
     }
 
-    pub fn utf8(&self, index: u16) -> Result<&[u8]> {
+    pub(crate) fn utf8(&self, index: u16) -> Result<&[u8]> {
         self.check(index, UTF8)?;
         match &self.0[usize::from(index)] {
             Entry::Utf8(value) => Ok(value),
@@ -80,7 +148,7 @@ impl Pool {
         }
     }
 
-    pub fn class(&self, index: u16) -> Result<u16> {
+    pub(crate) fn class(&self, index: u16) -> Result<u16> {
         self.check(index, CLASS)?;
         match &self.0[usize::from(index)] {
             Entry::Class(name) => Ok(*name),
@@ -89,7 +157,7 @@ impl Pool {
     }
 
     /// The two indices of a field, method, interface method or name-and-type entry.
-    pub fn pair(&self, index: u16, tag: u8) -> Result<(u16, u16)> {
+    pub(crate) fn pair(&self, index: u16, tag: u8) -> Result<(u16, u16)> {
         self.check(index, tag)?;
         match &self.0[usize::from(index)] {
             Entry::Pair(_, first, second) => Ok((*first, *second)),
@@ -223,7 +291,7 @@ fn read_entry(
         return Ok(Entry::Pair(pair.standard_tag, first, second));
     }
 
-    Err(crate::Error::Record(format!(
+    Err(Error::Record(format!(
         "constant pool entry {index}: unknown tag {tag:#04x} with variant {variant:#04x}"
     )))
 }

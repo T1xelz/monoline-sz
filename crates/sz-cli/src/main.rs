@@ -5,6 +5,7 @@
 
 mod decode;
 mod deobfuscate;
+mod jar;
 mod live;
 mod tables;
 

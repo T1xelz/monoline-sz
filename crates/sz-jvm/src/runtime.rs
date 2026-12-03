@@ -47,6 +47,8 @@ pub struct Jvm {
     /// Word of a `FieldInfo` record with the high half of large field offsets, once measured.
     pub(crate) field_offset_high: Cell<Option<u32>>,
     pub(crate) fields: RefCell<HashMap<u64, std::rc::Rc<[crate::Field]>>>,
+    /// Constant pool of each `Klass` looked up: finding one is an emulation.
+    pub(crate) pools: RefCell<HashMap<u64, u64>>,
 }
 
 impl Jvm {
@@ -102,6 +104,7 @@ impl Jvm {
             byte_array_klass,
             field_offset_high: Cell::new(None),
             fields: RefCell::new(HashMap::new()),
+            pools: RefCell::new(HashMap::new()),
             process,
             layout,
         })

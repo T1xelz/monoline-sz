@@ -13,6 +13,7 @@ use crate::{Error, Result};
 use super::attributes;
 use super::format::{Arithmetic, Chain, Format, TransformKind};
 use super::pool::{self, Pool};
+use super::runtime::Live;
 
 // Standard opcodes the translation needs to know.
 const NOP: u8 = 0x00;
@@ -75,7 +76,7 @@ pub(crate) fn attribute(payload: &[u8], pool: &Pool, format: &Format) -> Result<
         "code of {size} bytes does not fit the attribute"
     );
 
-    let translated = translate(&payload[8..end], pool, format)?;
+    let translated = translate(&payload[8..end], pool, format, None)?;
     ensure!(
         translated.code.len() <= 65535,
         "translated code is {} bytes",
@@ -174,7 +175,14 @@ struct Branch {
     width: usize,
 }
 
-fn translate(code: &[u8], pool: &Pool, format: &Format) -> Result<Translated> {
+/// Translate custom code; `live` is the code the interpreter runs, with its own
+/// opcodes and operands.
+pub(crate) fn translate(
+    code: &[u8],
+    pool: &Pool,
+    format: &Format,
+    live: Option<&Live>,
+) -> Result<Translated> {
     let opcodes = &format.opcodes;
 
     let mut result = Vec::with_capacity(code.len() * 2);
@@ -187,6 +195,15 @@ fn translate(code: &[u8], pool: &Pool, format: &Format) -> Result<Translated> {
     while cursor < code.len() {
         let opcode = code[cursor];
         positions[cursor] = Some(result.len());
+
+        if let Some(live) = live
+            && let Some((end, standard)) =
+                live.combined(code, cursor, pool, &mut result, &mut positions)?
+        {
+            last = standard;
+            cursor = end;
+            continue;
+        }
 
         if let Some((kind, chains)) = format.transforms.by_opcode.get(&opcode) {
             ensure!(
@@ -204,21 +221,7 @@ fn translate(code: &[u8], pool: &Pool, format: &Format) -> Result<Translated> {
         }
 
         if opcode == opcodes.wide_prefix {
-            ensure!(cursor + 1 < code.len(), "wide at {cursor} has no operation");
-            let operation = code[cursor + 1];
-            let instruction = opcodes.instructions[usize::from(operation)];
-            ensure!(
-                opcodes.wide_operations[usize::from(operation)] && instruction.is_some(),
-                "wide at {cursor}: {operation:#04x} cannot be wide"
-            );
-
-            let end = cursor + if operation == opcodes.wide_iinc { 6 } else { 4 };
-            ensure!(end <= code.len(), "wide at {cursor} runs past the code");
-
-            last = instruction.expect("checked above").1;
-            result.extend_from_slice(&[WIDE, last]);
-            result.extend_from_slice(&code[cursor + 2..end]);
-            cursor = end;
+            (cursor, last) = translate_wide(code, cursor, format, &mut result)?;
             continue;
         }
 
@@ -254,7 +257,9 @@ fn translate(code: &[u8], pool: &Pool, format: &Format) -> Result<Translated> {
             continue;
         }
 
-        let (width, standard) = opcodes.instructions[usize::from(opcode)]
+        let (width, standard) = live
+            .and_then(|live| live.instruction(opcode))
+            .or(opcodes.instructions[usize::from(opcode)])
             .ok_or_else(|| Error::Record(format!("unknown opcode {opcode:#04x} at {cursor}")))?;
         let end = cursor + usize::from(width);
         ensure!(
@@ -264,7 +269,7 @@ fn translate(code: &[u8], pool: &Pool, format: &Format) -> Result<Translated> {
 
         last = standard;
         result.push(standard);
-        translate_operand(&code[cursor + 1..end], standard, pool, &mut result)?;
+        translate_operand(&code[cursor + 1..end], standard, pool, live, &mut result)?;
         cursor = end;
     }
 
@@ -285,11 +290,37 @@ fn translate(code: &[u8], pool: &Pool, format: &Format) -> Result<Translated> {
     })
 }
 
+/// A `wide` instruction: the offset after it and its standard operation.
+fn translate_wide(
+    code: &[u8],
+    cursor: usize,
+    format: &Format,
+    result: &mut Vec<u8>,
+) -> Result<(usize, u8)> {
+    let opcodes = &format.opcodes;
+    ensure!(cursor + 1 < code.len(), "wide at {cursor} has no operation");
+    let operation = code[cursor + 1];
+    let instruction = opcodes.instructions[usize::from(operation)];
+    ensure!(
+        opcodes.wide_operations[usize::from(operation)] && instruction.is_some(),
+        "wide at {cursor}: {operation:#04x} cannot be wide"
+    );
+
+    let end = cursor + if operation == opcodes.wide_iinc { 6 } else { 4 };
+    ensure!(end <= code.len(), "wide at {cursor} runs past the code");
+
+    let standard = instruction.expect("checked above").1;
+    result.extend_from_slice(&[WIDE, standard]);
+    result.extend_from_slice(&code[cursor + 2..end]);
+    Ok((end, standard))
+}
+
 /// Copy the operand of a mapped instruction, checking pool references.
 fn translate_operand(
     operand: &[u8],
     standard: u8,
     pool: &Pool,
+    live: Option<&Live>,
     result: &mut Vec<u8>,
 ) -> Result<()> {
     let index =
@@ -316,16 +347,19 @@ fn translate_operand(
     }
 
     if let Some(tag) = reference_tag(standard) {
-        let operand = &operand[..operand.len().min(2)];
-        result.extend_from_slice(operand);
+        let index = match live {
+            Some(live) => live.member_index(standard, operand)?,
+            None => index(),
+        };
+        result.extend_from_slice(&index.to_be_bytes());
 
         if standard == INVOKEINTERFACE {
-            result.push(interface_argument_slots(pool, index())?);
+            result.push(interface_argument_slots(pool, index)?);
             result.push(0);
         } else if !((standard == INVOKESPECIAL || standard == INVOKESTATIC)
-            && pool.tag(index()) == Some(pool::INTERFACE_METHOD))
+            && pool.tag(index) == Some(pool::INTERFACE_METHOD))
         {
-            pool.check(index(), tag)?;
+            pool.check(index, tag)?;
         }
         return Ok(());
     }

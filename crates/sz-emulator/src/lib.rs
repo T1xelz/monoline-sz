@@ -11,8 +11,13 @@
 //!
 //! Some functions read thread-local state through the GS segment, so each run
 //! uses the thread environment block (TEB) of one of the game's threads.
+//!
+//! [`Emulator::call`] keeps one machine per thread environment: building one
+//! and translating its code costs more than most calls. Pages a call writes
+//! are dropped after it, so every call starts from the bytes of the game.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
 use unicorn_engine::unicorn_const::{Arch, HookType, Mode, Permission};
 use unicorn_engine::{RegisterX86, Unicorn};
@@ -59,6 +64,12 @@ const RUN_LIMIT: usize = 60_000;
 const CALL_LIMIT: usize = 20_000;
 const TRACE_LIMIT: usize = 200_000;
 
+/// What a new machine's arena holds before it is set up.
+static CLEAR_ARENA: [u8; ARENA_SIZE] = [0; ARENA_SIZE];
+
+/// RFLAGS of a new machine: only the always-set bit.
+const INITIAL_FLAGS: u64 = 0x2;
+
 /// Thread environments tried for one call before it gives up.
 const THREAD_LIMIT: usize = 49;
 
@@ -80,6 +91,9 @@ pub struct Emulator<'s> {
     threads: Vec<u64>,
     /// The thread environment of the last successful run, tried first next time.
     preferred: Cell<Option<u64>>,
+    /// Machines of [`call`](Self::call) by thread environment, with the pages
+    /// of the game the current call wrote.
+    callers: RefCell<HashMap<u64, Unicorn<'s, Vec<u64>>>>,
 }
 
 impl<'s> Emulator<'s> {
@@ -90,6 +104,7 @@ impl<'s> Emulator<'s> {
             source,
             threads,
             preferred: Cell::new(None),
+            callers: RefCell::new(HashMap::new()),
         }
     }
 
@@ -117,10 +132,20 @@ impl<'s> Emulator<'s> {
     /// once it returns. `None` when it faults or runs too long in every thread environment.
     pub fn call(&self, entry: u64, rcx: u64) -> Option<u64> {
         self.each_thread(|teb| {
-            let mut machine = self.machine(entry, rcx, DUMMY_OBJECT, teb)?;
-            machine.emu_start(entry, RETURN, 0, CALL_LIMIT).ok()?;
-            let returned = machine.reg_read(RegisterX86::RIP).ok()? == RETURN;
-            returned.then(|| machine.reg_read(RegisterX86::RAX).ok())?
+            let mut callers = self.callers.borrow_mut();
+            let machine = match callers.entry(teb) {
+                std::collections::hash_map::Entry::Occupied(found) => found.into_mut(),
+                std::collections::hash_map::Entry::Vacant(slot) => slot.insert(self.caller()?),
+            };
+            prepare(machine, entry, rcx, DUMMY_OBJECT, teb)?;
+
+            let finished = machine.emu_start(entry, RETURN, 0, CALL_LIMIT).is_ok();
+            let returned = finished && machine.reg_read(RegisterX86::RIP).ok() == Some(RETURN);
+            let value = machine.reg_read(RegisterX86::RAX).ok();
+            for page in std::mem::take(machine.get_data_mut()) {
+                let _ = machine.mem_unmap(page, PAGE_BYTES);
+            }
+            returned.then_some(value)?
         })
     }
 
@@ -232,32 +257,47 @@ impl<'s> Emulator<'s> {
         Some((calls.into_inner(), returned))
     }
 
-    /// A fresh machine: our arena, RCX, RDX and GS set, pages of the game copied on demand.
+    /// A fresh machine ready to run `entry`.
     fn machine<'m>(&self, entry: u64, rcx: u64, rdx: u64, teb: u64) -> Option<Unicorn<'m, ()>>
     where
         's: 'm,
     {
-        let source = self.source;
+        let mut machine = self.empty(())?;
+        prepare(&mut machine, entry, rcx, rdx, teb)?;
+        Some(machine)
+    }
 
-        let mut machine = Unicorn::new(Arch::X86, Mode::MODE_64).ok()?;
-        machine.mem_map(ARENA, ARENA_SIZE, Permission::ALL).ok()?;
-        machine.mem_write(STACK, &RETURN.to_le_bytes()).ok()?;
+    /// A machine for [`call`](Self::call): it records the pages of the game it writes.
+    fn caller(&self) -> Option<Unicorn<'s, Vec<u64>>> {
+        let mut machine = self.empty(Vec::new())?;
         machine
-            .mem_write(DUMMY_OBJECT, &DUMMY_VTABLE.to_le_bytes())
-            .ok()?;
-        machine
-            .mem_write(
-                DUMMY_VTABLE,
-                &DUMMY_RETURN.to_le_bytes().repeat(DUMMY_SLOTS),
+            .add_mem_hook(
+                HookType::MEM_WRITE,
+                0,
+                ARENA - 1,
+                |machine, _, address, size, _| {
+                    let last = address + size.max(1) as u64 - 1;
+                    let written = machine.get_data_mut();
+                    for page in [address & !(PAGE - 1), last & !(PAGE - 1)] {
+                        if !written.contains(&page) {
+                            written.push(page);
+                        }
+                    }
+                    true
+                },
             )
             .ok()?;
-        machine.mem_write(DUMMY_RETURN, &[0xc3]).ok()?;
+        Some(machine)
+    }
 
-        machine.reg_write(RegisterX86::RSP, STACK).ok()?;
-        machine.reg_write(RegisterX86::RCX, rcx).ok()?;
-        machine.reg_write(RegisterX86::RDX, rdx).ok()?;
-        machine.reg_write(RegisterX86::GS_BASE, teb).ok()?;
-        machine.reg_write(RegisterX86::RIP, entry).ok()?;
+    /// A machine with our arena mapped and pages of the game copied on demand.
+    fn empty<'m, D>(&self, data: D) -> Option<Unicorn<'m, D>>
+    where
+        's: 'm,
+    {
+        let source = self.source;
+        let mut machine = Unicorn::new_with_data(Arch::X86, Mode::MODE_64, data).ok()?;
+        machine.mem_map(ARENA, ARENA_SIZE, Permission::ALL).ok()?;
 
         // Copy every page the access touches; a page already mapped is only rewritten.
         machine
@@ -286,6 +326,40 @@ impl<'s> Emulator<'s> {
 
         Some(machine)
     }
+}
+
+/// Set `machine` up to call `entry`: our arena as new, registers cleared, then
+/// RCX, RDX and GS set.
+fn prepare<D>(
+    machine: &mut Unicorn<'_, D>,
+    entry: u64,
+    rcx: u64,
+    rdx: u64,
+    teb: u64,
+) -> Option<()> {
+    machine.mem_write(ARENA, &CLEAR_ARENA).ok()?;
+    machine.mem_write(STACK, &RETURN.to_le_bytes()).ok()?;
+    machine
+        .mem_write(DUMMY_OBJECT, &DUMMY_VTABLE.to_le_bytes())
+        .ok()?;
+    machine
+        .mem_write(
+            DUMMY_VTABLE,
+            &DUMMY_RETURN.to_le_bytes().repeat(DUMMY_SLOTS),
+        )
+        .ok()?;
+    machine.mem_write(DUMMY_RETURN, &[0xc3]).ok()?;
+
+    for register in REGISTERS {
+        machine.reg_write(register, 0).ok()?;
+    }
+    machine.reg_write(RegisterX86::RFLAGS, INITIAL_FLAGS).ok()?;
+    machine.reg_write(RegisterX86::RSP, STACK).ok()?;
+    machine.reg_write(RegisterX86::RCX, rcx).ok()?;
+    machine.reg_write(RegisterX86::RDX, rdx).ok()?;
+    machine.reg_write(RegisterX86::GS_BASE, teb).ok()?;
+    machine.reg_write(RegisterX86::RIP, entry).ok()?;
+    Some(())
 }
 
 #[cfg(test)]
@@ -348,6 +422,27 @@ mod tests {
 
         assert_eq!(emulator.call(CODE, DATA), Some(0x1234));
         assert_eq!(emulator.call(CODE, 0x5000_0000), None, "the read faults");
+    }
+
+    #[test]
+    fn calls_do_not_see_what_earlier_calls_wrote() {
+        // CODE + 0x40: `inc qword [rcx]; mov rax, [rcx]; ret` on DATA, which holds 0.
+        let mut game = game();
+        let page = game.0.get_mut(&CODE).unwrap();
+        page[0x40..0x47].copy_from_slice(&[0x48, 0xff, 0x01, 0x48, 0x8b, 0x01, 0xc3]);
+        let emulator = Emulator::new(&game, vec![0]);
+
+        assert_eq!(emulator.call(CODE + 0x40, DATA), Some(1));
+        assert_eq!(
+            emulator.call(CODE + 0x40, DATA),
+            Some(1),
+            "the written page is copied again"
+        );
+        assert_eq!(
+            emulator.call(CODE, DATA),
+            Some(0x1234),
+            "the same machine runs other code"
+        );
     }
 
     #[test]

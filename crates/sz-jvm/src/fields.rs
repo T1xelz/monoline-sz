@@ -107,20 +107,26 @@ impl Jvm {
 
     /// The constant pool of `klass`: what the measured slot yields that points back at it.
     pub(crate) fn constant_pool(&self, klass: u64) -> Result<u64> {
+        if let Some(&pool) = self.pools.borrow().get(&klass) {
+            return Ok(pool);
+        }
         let holder = u64::from(self.layout.cp_holder);
-        self.emulate(
-            klass,
-            self.layout.slot_constant_pool,
-            |memory, registers| {
-                registers.iter().copied().find(|&value| {
-                    value >= 1 << 35
-                        && value.is_multiple_of(8)
-                        && value != klass
-                        && memory.u64(value + holder) == Some(klass)
-                })
-            },
-        )
-        .ok_or_else(|| Error::Classes(format!("no constant pool for Klass at {klass:#x}")))
+        let pool = self
+            .emulate(
+                klass,
+                self.layout.slot_constant_pool,
+                |memory, registers| {
+                    registers.iter().copied().find(|&value| {
+                        value >= 1 << 35
+                            && value.is_multiple_of(8)
+                            && value != klass
+                            && memory.u64(value + holder) == Some(klass)
+                    })
+                },
+            )
+            .ok_or_else(|| Error::Classes(format!("no constant pool for Klass at {klass:#x}")))?;
+        self.pools.borrow_mut().insert(klass, pool);
+        Ok(pool)
     }
 
     /// The field array of `klass`: long enough for `count` records, and its first
@@ -234,19 +240,21 @@ impl Jvm {
             return Err(invalid());
         }
 
-        let layout = &self.layout;
-        let symbol = memory
-            .u64(pool + u64::from(layout.cp_symbols) + 8 * u64::from(index))
-            .ok_or_else(invalid)?
-            & !1;
-        let length = memory.u16(symbol).ok_or_else(invalid)?;
-        let bytes = memory
-            .read(
-                symbol + u64::from(layout.symbol_header),
-                usize::from(length),
-            )
+        let slot = memory
+            .u64(pool + u64::from(self.layout.cp_symbols) + 8 * u64::from(index))
             .ok_or_else(invalid)?;
+        let bytes = self.symbol_bytes(memory, slot).ok_or_else(invalid)?;
         String::from_utf8(bytes).map_err(|_| invalid())
+    }
+
+    /// Text of the `Symbol` a constant pool slot points at (its low bit may be set).
+    pub(crate) fn symbol_bytes(&self, memory: &Memory, slot: u64) -> Option<Vec<u8>> {
+        let symbol = slot & !1;
+        let length = memory.u16(symbol)?;
+        memory.read(
+            symbol + u64::from(self.layout.symbol_header),
+            usize::from(length),
+        )
     }
 }
 

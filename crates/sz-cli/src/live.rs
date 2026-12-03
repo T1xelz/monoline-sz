@@ -4,8 +4,13 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Subcommand;
+use indicatif::{ProgressBar, ProgressStyle};
+use sz_archive::Format;
 use sz_jvm::{Jvm, Layout, Object, Origin, Value};
 use sz_process::{LiveModule, Process};
+
+/// Failed classes listed by `sz live dump`; the rest are only counted.
+const FAILURES_SHOWN: usize = 20;
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -57,6 +62,22 @@ pub enum Command {
         count: u32,
     },
 
+    /// Class files of loaded classes, rebuilt from what the JVM keeps of them.
+    Dump {
+        #[command(flatten)]
+        game: Game,
+
+        /// The jar to write.
+        output: PathBuf,
+
+        /// Class names, or patterns with * and ? (org/lwjgl/*).
+        classes: Vec<String>,
+
+        /// Every class of the system loader.
+        #[arg(long, conflicts_with = "classes")]
+        all: bool,
+    },
+
     /// A Java object: its class and field values; strings and arrays too.
     Object {
         #[command(flatten)]
@@ -94,7 +115,7 @@ pub struct Game {
 pub fn run(command: &Command) -> Result<()> {
     match command {
         Command::Layout { game, rediscover } => {
-            let (_, _, layout, origin) = game.open(*rediscover)?;
+            let Opened { layout, origin, .. } = game.open(*rediscover)?;
             let origin = match origin {
                 Origin::Saved => "saved",
                 Origin::Measured => "measured now and saved",
@@ -144,6 +165,12 @@ pub fn run(command: &Command) -> Result<()> {
                 None => show_statics(&jvm, klass),
             }
         }
+        Command::Dump {
+            game,
+            output,
+            classes,
+            all,
+        } => dump(game, output, classes, *all),
         Command::Object {
             game,
             address,
@@ -163,6 +190,98 @@ pub fn run(command: &Command) -> Result<()> {
                 }
             }
         }
+    }
+}
+
+fn dump(game: &Game, output: &std::path::Path, patterns: &[String], all: bool) -> Result<()> {
+    if patterns.is_empty() && !all {
+        anyhow::bail!("give class names or patterns, or --all");
+    }
+    let opened = game.open(false)?;
+    let format = Format::load(&game.data.join("formats"), &opened.jvm_sha256)?;
+    let jvm = Jvm::open(opened.process, &opened.module, opened.layout)?;
+    let names = chosen_classes(&jvm, patterns, all)?;
+
+    let progress = ProgressBar::new(names.len() as u64)
+        .with_style(ProgressStyle::with_template("{bar:40} {pos}/{len} {msg}")?);
+    let mut classes = Vec::new();
+    let mut failed = Vec::new();
+    for name in &names {
+        progress.inc(1);
+        let class_file = jvm
+            .find_class(name)
+            .and_then(|klass| jvm.class_file(klass, &format));
+        match class_file {
+            Ok(bytes) => classes.push((format!("{name}.class"), bytes)),
+            Err(error) => failed.push(format!("{name}: {error}")),
+        }
+    }
+    progress.finish_and_clear();
+
+    crate::jar::write(
+        output,
+        classes
+            .iter()
+            .map(|(name, bytes)| (name.clone(), bytes.as_slice())),
+    )?;
+    println!("wrote {} classes to {}", classes.len(), output.display());
+    for failure in failed.iter().take(FAILURES_SHOWN) {
+        eprintln!("  failed {failure}");
+    }
+    if !failed.is_empty() {
+        anyhow::bail!("{} classes failed", failed.len());
+    }
+    Ok(())
+}
+
+/// Names (`a/b/C`) of loaded classes, arrays aside, that `patterns` name; all with `all`.
+fn chosen_classes(jvm: &Jvm, patterns: &[String], all: bool) -> Result<Vec<String>> {
+    let loaded: Vec<String> = jvm
+        .classes()
+        .iter()
+        .filter(|class| !class.name.starts_with('['))
+        .map(|class| class.name.replace('.', "/"))
+        .collect();
+    if all {
+        return Ok(loaded);
+    }
+
+    let mut names: Vec<String> = Vec::new();
+    for pattern in patterns {
+        let pattern = pattern.replace('.', "/");
+        if !pattern.contains(['*', '?']) {
+            names.push(pattern);
+            continue;
+        }
+        let matched: Vec<&String> = loaded
+            .iter()
+            .filter(|name| matches_pattern(&pattern, name))
+            .collect();
+        if matched.is_empty() {
+            anyhow::bail!("no loaded class matches {pattern}");
+        }
+        names.extend(matched.into_iter().cloned());
+    }
+    let mut seen = std::collections::HashSet::new();
+    names.retain(|name| seen.insert(name.clone()));
+    Ok(names)
+}
+
+/// `*` stands for any text, `?` for one character.
+fn matches_pattern(pattern: &str, text: &str) -> bool {
+    match pattern.chars().next() {
+        None => text.is_empty(),
+        Some('*') => {
+            let rest = &pattern[1..];
+            text.char_indices()
+                .map(|(at, _)| at)
+                .chain([text.len()])
+                .any(|at| matches_pattern(rest, &text[at..]))
+        }
+        Some(first) => text.chars().next().is_some_and(|next| {
+            (first == '?' || first == next)
+                && matches_pattern(&pattern[first.len_utf8()..], &text[next.len_utf8()..])
+        }),
     }
 }
 
@@ -296,30 +415,58 @@ fn parse_address(text: &str) -> Result<u64> {
     u64::from_str_radix(digits, 16).map_err(|_| anyhow::anyhow!("{text} is not a hex address"))
 }
 
+/// The game process, its `jvm.dll` and the layout of that build.
+struct Opened {
+    process: Process,
+    module: LiveModule,
+    jvm_sha256: String,
+    layout: Layout,
+    origin: Origin,
+}
+
 impl Game {
-    /// The game process, its `jvm.dll` and the layout of that build.
-    fn open(&self, rediscover: bool) -> Result<(Process, LiveModule, Layout, Origin)> {
+    fn open(&self, rediscover: bool) -> Result<Opened> {
         let process = match self.pid {
             Some(pid) => Process::open(pid)?,
             None => Process::find(&self.process)?,
         };
-        let jvm = process.module("jvm.dll")?;
-        let jvm_sha256 = crate::sha256_file(&jvm.path)?;
+        let module = process.module("jvm.dll")?;
+        let jvm_sha256 = crate::sha256_file(&module.path)?;
         eprintln!("process {}, jvm.dll {jvm_sha256}", process.pid());
 
         let (layout, origin) = sz_jvm::layout(
             &process,
-            &jvm,
+            &module,
             &jvm_sha256,
             &self.data.join("jvm-layout.json"),
             rediscover,
         )?;
-        Ok((process, jvm, layout, origin))
+        Ok(Opened {
+            process,
+            module,
+            jvm_sha256,
+            layout,
+            origin,
+        })
     }
 
     /// The game's JVM, ready to read classes and values.
     fn jvm(&self) -> Result<Jvm> {
-        let (process, module, layout, _) = self.open(false)?;
-        Ok(Jvm::open(process, &module, layout)?)
+        let opened = self.open(false)?;
+        Ok(Jvm::open(opened.process, &opened.module, opened.layout)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::matches_pattern;
+
+    #[test]
+    fn patterns_match_like_shell_globs() {
+        assert!(matches_pattern("org/lwjgl/*", "org/lwjgl/opengl/GL11"));
+        assert!(matches_pattern("a/?/C", "a/b/C"));
+        assert!(!matches_pattern("a/?/C", "a/bb/C"));
+        assert!(matches_pattern("*Impl", "kotlin/KPropertyImpl"));
+        assert!(!matches_pattern("org/*", "com/org/A"));
     }
 }

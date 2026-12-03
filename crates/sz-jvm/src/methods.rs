@@ -129,15 +129,15 @@ impl Jvm {
 }
 
 /// Reads the methods of one class with one emulator.
-struct MethodReader<'r> {
+struct MethodReader<'r, 'm> {
     jvm: &'r Jvm,
     memory: &'r Memory<'r>,
-    emulator: &'r Emulator<'r>,
+    emulator: &'r Emulator<'m>,
     klass: u64,
     pool: u64,
 }
 
-impl MethodReader<'_> {
+impl MethodReader<'_, '_> {
     /// The method at `address`, or `None` when the JVM generated it.
     fn read(&self, address: u64) -> Result<Option<Method>> {
         let layout = &self.jvm.layout;

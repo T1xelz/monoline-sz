@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Error, Result};
 
 /// Changes when the set or meaning of the members changes; older saved layouts are measured again.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Layout {
@@ -80,8 +80,42 @@ pub struct Layout {
     pub cp_holder: u32,
     #[serde(with = "hex")]
     pub cp_symbols: u32,
-    /// The protector permutes tag values; this one marks `Utf8` entries.
+    /// The protector renumbered the tags of constant pool entries; these are its values.
     pub cp_utf8_tag: u8,
+    /// A resolved class: the slot holds the `Klass*`.
+    pub cp_class_tag: u8,
+    /// A class not resolved yet: the slot holds the `Symbol*` of its name.
+    pub cp_unresolved_class_tag: u8,
+    pub cp_string_tag: u8,
+    pub cp_integer_tag: u8,
+    pub cp_float_tag: u8,
+    pub cp_long_tag: u8,
+    pub cp_double_tag: u8,
+    pub cp_field_tag: u8,
+    pub cp_method_tag: u8,
+    pub cp_interface_method_tag: u8,
+    pub cp_name_and_type_tag: u8,
+    /// `ConstantPoolCache*`, null until the class is linked.
+    #[serde(with = "hex")]
+    pub cp_cache: u32,
+    /// `Array<u2>*`: the constant pool index of each resolved reference (`ldc`
+    /// of a string after linking names one by its resolved reference index).
+    #[serde(with = "hex")]
+    pub cp_reference_map: u32,
+
+    // ConstantPoolCache: field and invoke instructions name an entry, not a pool index
+    /// Pointer back to the `ConstantPool`.
+    #[serde(with = "hex")]
+    pub cache_pool: u32,
+    /// u32 count of entries.
+    #[serde(with = "hex")]
+    pub cache_length: u32,
+    /// u16 constant pool index of the first entry; the next one is `cache_stride` further.
+    #[serde(with = "hex")]
+    pub cache_first_index: u32,
+    #[serde(with = "hex")]
+    pub cache_stride: u32,
+
     /// Bytes before the text of a `Symbol`.
     pub symbol_header: u32,
 
@@ -264,6 +298,23 @@ mod tests {
             cp_holder: 0x28,
             cp_symbols: 0x50,
             cp_utf8_tag: 10,
+            cp_class_tag: 15,
+            cp_unresolved_class_tag: 100,
+            cp_string_tag: 18,
+            cp_integer_tag: 11,
+            cp_float_tag: 9,
+            cp_long_tag: 8,
+            cp_double_tag: 5,
+            cp_field_tag: 4,
+            cp_method_tag: 6,
+            cp_interface_method_tag: 3,
+            cp_name_and_type_tag: 7,
+            cp_cache: 0x40,
+            cp_reference_map: 0x30,
+            cache_pool: 0x8,
+            cache_length: 0x0,
+            cache_first_index: 0x20,
+            cache_stride: 0x20,
             symbol_header: 6,
             slot_constant_pool: 9,
             slot_field_array: 20,

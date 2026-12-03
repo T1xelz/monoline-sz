@@ -318,7 +318,12 @@ fn line_numbers(data: &[u8], positions: &Positions, code_size: usize) -> Result<
 }
 
 /// `StackMapTable`: frame offsets are deltas, so every frame is re-encoded for the new code.
-fn stack_map(data: &[u8], positions: &Positions, code_size: usize, pool: &Pool) -> Result<Vec<u8>> {
+pub(crate) fn stack_map(
+    data: &[u8],
+    positions: &Positions,
+    code_size: usize,
+    pool: &Pool,
+) -> Result<Vec<u8>> {
     let count = u16_at(data, 0)?;
     let mut out = data[..2].to_vec();
     let mut cursor = 2;

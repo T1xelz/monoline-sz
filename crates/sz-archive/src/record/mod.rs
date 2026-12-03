@@ -13,6 +13,7 @@
 //! - `code.rs`: bytecode of the `Code` attribute.
 //! - `attributes.rs`: checking and relocating the other attributes.
 //! - `annotations.rs`: annotation attributes.
+//! - `runtime.rs`: code the game's interpreter runs, read from the live game.
 //! - `format.rs`: the format description.
 //! - `formula.rs`: formulas of the format description.
 
@@ -31,6 +32,7 @@ mod code;
 pub mod format;
 mod formula;
 mod pool;
+pub mod runtime;
 
 use std::collections::HashSet;
 
@@ -39,8 +41,7 @@ use crate::tables::Tables;
 use crate::{Error, Result};
 
 pub use format::Format;
-
-use pool::Pool;
+pub use pool::Pool;
 
 /// A restored class: its internal name and the class file bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]

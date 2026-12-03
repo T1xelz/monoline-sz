@@ -27,6 +27,7 @@ pub struct Format {
     pub(crate) code: Code,
     pub(crate) opcodes: Opcodes,
     pub(crate) transforms: Transforms,
+    pub(crate) runtime: Runtime,
 }
 
 #[derive(Debug, Clone)]
@@ -152,6 +153,26 @@ pub(crate) struct Opcodes {
     pub wide_operations: [bool; 256],
 }
 
+/// Opcodes only the game's interpreter writes, into the code of a class it links.
+#[derive(Debug, Clone)]
+pub(crate) struct Runtime {
+    /// Custom opcode → (width with the opcode byte, standard opcode); these come
+    /// before [`Opcodes::instructions`].
+    pub instructions: [Option<(u8, u8)>; 256],
+
+    /// `ldc` of a string: u1 resolved reference index.
+    pub fast_aldc: u8,
+
+    /// `ldc_w` of a string: u2 resolved reference index, little-endian.
+    pub fast_aldc_w: u8,
+
+    /// Two `iload` in one: u1 local, the second opcode, u1 local.
+    pub iload_pair: u8,
+
+    /// `aload_0` and `getfield` in one: the second opcode, u2 cache index, little-endian.
+    pub aload_getfield: Vec<u8>,
+}
+
 /// Opcodes that stand for a chain of arithmetic on the value on the stack.
 #[derive(Debug, Clone)]
 pub(crate) struct Transforms {
@@ -264,6 +285,13 @@ impl Format {
             },
             opcodes: parse_opcodes(&raw.opcodes)?,
             transforms: parse_transforms(raw.transforms)?,
+            runtime: Runtime {
+                instructions: instructions("runtime.instructions", &raw.runtime.instructions)?,
+                fast_aldc: raw.runtime.fast_aldc,
+                fast_aldc_w: raw.runtime.fast_aldc_w,
+                iload_pair: raw.runtime.iload_pair,
+                aload_getfield: raw.runtime.aload_getfield,
+            },
         })
     }
 }
@@ -327,19 +355,13 @@ fn pair_output(name: &str, text: &str) -> Result<(usize, Formula)> {
 }
 
 fn parse_opcodes(raw: &RawOpcodes) -> Result<Opcodes> {
-    let mut instructions = [None; 256];
-    for (key, [width, standard]) in &raw.instructions {
-        let opcode = number::<u8>(&format!("opcodes.{key}"), key)?;
-        instructions[usize::from(opcode)] = Some((*width, *standard));
-    }
-
     let mut wide_operations = [false; 256];
     for &operation in &raw.wide.operations {
         wide_operations[usize::from(operation)] = true;
     }
 
     Ok(Opcodes {
-        instructions,
+        instructions: instructions("opcodes", &raw.instructions)?,
         branches: by_byte("opcodes.branches", &raw.branches)?,
         switches: by_byte("opcodes.switches", &raw.switches)?,
         wide_prefix: raw.wide.prefix,
@@ -409,6 +431,7 @@ struct RawFormat {
     code: RawCode,
     opcodes: RawOpcodes,
     transforms: RawTransforms,
+    runtime: RawRuntime,
 }
 
 #[derive(Deserialize)]
@@ -513,6 +536,15 @@ struct RawWide {
 }
 
 #[derive(Deserialize)]
+struct RawRuntime {
+    fast_aldc: u8,
+    fast_aldc_w: u8,
+    iload_pair: u8,
+    aload_getfield: Vec<u8>,
+    instructions: BTreeMap<String, [u8; 2]>,
+}
+
+#[derive(Deserialize)]
 struct RawTransforms {
     integer: RawTransform,
     short: RawTransform,
@@ -545,6 +577,16 @@ fn keyed<T>(name: &str, raw: BTreeMap<String, T>) -> Result<HashMap<u16, T>> {
     raw.into_iter()
         .map(|(key, value)| Ok((number::<u16>(&format!("{name}.{key}"), &key)?, value)))
         .collect()
+}
+
+/// Opcode → `[width with the opcode, standard opcode]`.
+fn instructions(name: &str, raw: &BTreeMap<String, [u8; 2]>) -> Result<[Option<(u8, u8)>; 256]> {
+    let mut table = [None; 256];
+    for (key, [width, standard]) in raw {
+        let opcode = number::<u8>(&format!("{name}.{key}"), key)?;
+        table[usize::from(opcode)] = Some((*width, *standard));
+    }
+    Ok(table)
 }
 
 fn by_byte(name: &str, raw: &BTreeMap<String, u8>) -> Result<[Option<u8>; 256]> {

@@ -388,3 +388,29 @@ opcode = 0x4f
 0x41 = "xor 0xfbf933b2ccb9ec4, xor 0xe8aa71b51687ff67, sub 0x5573e42b1a031b6, add 0xc47984bb63ebc2ce"
 0x67 = "add 0x368b36bc0e42a447, add 0x5e1f89103c7f3489, add 0xa7e7078cf2f197a"
 0xe3 = "xor 0xce9c1ed891fcfe9d, sub 0xcdaeb191f00a39fd, sub 0x105c435985315e57"
+
+[runtime]                                     # opcodes only the interpreter writes, into classes it links
+fast_aldc = 0xe6                              # ldc of a string: u1 resolved reference index
+fast_aldc_w = 0xe7                            # the same with a u2 index, little-endian
+iload_pair = 0xef                             # iload, iload: u1 local, the second opcode, u1 local
+aload_getfield = [0xe0, 0xe4, 0xf9]           # aload_0, getfield: the second opcode, u2 cache index
+
+[runtime.instructions]                        # opcode -> [width with the opcode, standard opcode]
+0xd7 = [3, 0xb4]                              # quickened getfield and putfield, by field type
+0xd8 = [3, 0xb4]
+0xd9 = [3, 0xb5]
+0xdd = [3, 0xb4]
+0xde = [3, 0xb5]
+0xdf = [3, 0xb5]
+0xe1 = [3, 0xb5]
+0xe2 = [3, 0xb4]
+0xe3 = [3, 0xb5]
+0xe5 = [3, 0xb5]                              # byte and boolean putfield
+0xe9 = [3, 0xb4]
+0xea = [3, 0xb4]                              # char getfield
+0xec = [3, 0xb5]                              # char and short putfield
+0xf0 = [3, 0xb5]
+0xf2 = [3, 0xb4]
+0xf4 = [3, 0xb5]
+0xf5 = [3, 0xb4]
+0xf8 = [2, 0x15]                              # iload

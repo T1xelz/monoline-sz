@@ -12,8 +12,7 @@
 //! saved tables and format of its `jvm.dll`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
-use std::io::{BufWriter, Write};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -24,8 +23,6 @@ use sz_archive::container::is_record_name;
 use sz_archive::families::{self, Family, VARIANTS};
 use sz_archive::record::restore;
 use sz_archive::{Cipher, Container, Format, Tables};
-use zip::write::{SimpleFileOptions, ZipWriter};
-use zip::{CompressionMethod, DateTime};
 
 // The doc comments are the --help text, so they are plain words, not Markdown.
 #[allow(clippy::doc_markdown)]
@@ -327,36 +324,17 @@ impl Decoded {
 
 // ---------------------------------------------------------------- output
 
-/// Write classes and resources into a jar: sorted, stored, with a fixed time, so
-/// the same input always gives the same bytes.
+/// Write classes and resources into a jar.
 fn write_jar(path: &Path, decoded: &Decoded) -> Result<()> {
-    let temporary = path.with_extension("jar.tmp");
-    let file = File::create(&temporary)
-        .with_context(|| format!("cannot create {}", temporary.display()))?;
-
-    let mut jar = ZipWriter::new(BufWriter::new(file));
-    let options = SimpleFileOptions::default()
-        .compression_method(CompressionMethod::Stored)
-        .last_modified_time(DateTime::default());
-
     let classes = decoded
         .classes
         .iter()
-        .map(|(name, bytes)| (format!("{name}.class"), bytes));
+        .map(|(name, bytes)| (format!("{name}.class"), bytes.as_slice()));
     let resources = decoded
         .resources
         .iter()
-        .map(|(name, bytes)| (name.clone(), bytes));
-    let entries: BTreeMap<String, &Vec<u8>> = classes.chain(resources).collect();
-
-    for (name, bytes) in entries {
-        jar.start_file(name.as_str(), options)?;
-        jar.write_all(bytes)?;
-    }
-    jar.finish()?.flush()?;
-
-    fs::rename(&temporary, path).with_context(|| format!("cannot write {}", path.display()))?;
-    Ok(())
+        .map(|(name, bytes)| (name.clone(), bytes.as_slice()));
+    crate::jar::write(path, classes.chain(resources))
 }
 
 fn print_summary(report: &Report) {
