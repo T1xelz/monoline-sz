@@ -3,18 +3,24 @@
 //! - `client.rs`: global and RU clients, their folders and outputs.
 //! - `settings.rs`: what the window remembers.
 //! - `game.rs`: whether the game is running.
+//! - `build.rs`: the "Сборка" tab; `builds.rs` reads what is built,
+//!   `jobs.rs` runs the `sz` commands.
 
 // No console window behind the GUI in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod build;
+mod builds;
 mod client;
 mod game;
+mod jobs;
 mod settings;
 
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, RichText};
 
+use crate::build::BuildTab;
 use crate::client::{Client, check_folder, jvm_sha256};
 use crate::game::Watcher;
 use crate::settings::Settings;
@@ -45,6 +51,7 @@ struct App {
     jvm: Result<String, String>,
     /// The last error to show, such as a wrong folder.
     message: Option<String>,
+    build: BuildTab,
 }
 
 impl App {
@@ -57,8 +64,10 @@ impl App {
                 settings.folders.insert(client, folder);
             }
         }
+        let root = repository_root();
         let mut app = Self {
-            root: repository_root(),
+            build: BuildTab::new(&root),
+            root,
             settings,
             watcher: Watcher::start(cc.egui_ctx.clone()),
             tab: Tab::Build,
@@ -86,6 +95,8 @@ impl App {
         if let Err(error) = self.settings.save() {
             self.message = Some(format!("настройки не сохранены: {error}"));
         }
+        let context = context(&self.root, &self.settings, &self.watcher);
+        self.build.refresh(&context);
     }
 
     fn pick_folder(&mut self) {
@@ -115,12 +126,16 @@ impl App {
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
+        // The outputs of a running step belong to the chosen client: keep it.
+        let idle = !self.build.busy();
         ui.horizontal(|ui| {
             ui.label("Клиент");
             let before = self.settings.client;
-            for client in Client::ALL {
-                ui.selectable_value(&mut self.settings.client, client, client.label());
-            }
+            ui.add_enabled_ui(idle, |ui| {
+                for client in Client::ALL {
+                    ui.selectable_value(&mut self.settings.client, client, client.label());
+                }
+            });
             if self.settings.client != before {
                 self.message = None;
                 self.client_changed();
@@ -131,7 +146,10 @@ impl App {
                 Some(folder) => ui.monospace(folder.display().to_string()),
                 None => ui.weak("папка не найдена"),
             };
-            if ui.button("Изменить…").clicked() {
+            if ui
+                .add_enabled(idle, egui::Button::new("Изменить…"))
+                .clicked()
+            {
                 self.pick_folder();
             }
         });
@@ -183,11 +201,29 @@ impl eframe::App for App {
             });
             ui.add_space(2.0);
         });
+        let context = context(&self.root, &self.settings, &self.watcher);
+        self.build.log_panel(ui, &context);
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
-            // Filled in by steps 5b and 5c of docs/gui.md.
-            Tab::Build => ui.weak("Сборка и маппинги — шаг 5b."),
-            Tab::Game => ui.weak("Запущенная игра — шаг 5c."),
+            Tab::Build => self.build.ui(ui, &context),
+            // Filled in by step 5c of docs/gui.md.
+            Tab::Game => {
+                ui.weak("Запущенная игра — шаг 5c.");
+            }
         });
+    }
+}
+
+/// What the tabs need of the window's choices.
+fn context<'a>(root: &'a Path, settings: &'a Settings, watcher: &Watcher) -> build::Context<'a> {
+    let client = settings.client;
+    build::Context {
+        client,
+        root,
+        folder: settings.folders.get(&client).map(PathBuf::as_path),
+        pid: watcher
+            .running()
+            .filter(|running| running.client == Some(client))
+            .map(|running| running.pid),
     }
 }
 

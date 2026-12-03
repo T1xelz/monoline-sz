@@ -5,7 +5,8 @@
 //! <out>/variants/<n>.jar   variant n of every family, with strings.dat
 //! <out>/libs.jar           libraries of the game
 //! <out>/jdk.jar            the game's JDK classes (lib/modules)
-//! <out>/report.json        counts and every record that did not restore, with the reason
+//! <out>/report.json        counts, every record that did not restore with the reason,
+//!                          and size and time of the client files read
 //! ```
 //!
 //! The game is not needed: everything comes from the installed client and the
@@ -14,6 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use anyhow::{Context, Result, bail};
 use indicatif::{ProgressBar, ProgressStyle};
@@ -23,6 +25,9 @@ use sz_archive::container::is_record_name;
 use sz_archive::families::{self, Family, VARIANTS};
 use sz_archive::record::restore;
 use sz_archive::{Cipher, Container, Format, Tables};
+
+/// Client files that decoding reads, besides `jvm.dll`.
+const INPUTS: [&str; 3] = ["classes.jar", "libs.jar", "win64/java/lib/modules"];
 
 // The doc comments are the --help text, so they are plain words, not Markdown.
 #[allow(clippy::doc_markdown)]
@@ -67,8 +72,32 @@ struct Decoded {
 #[derive(Serialize)]
 struct Report {
     jvm_sha256: String,
+    /// The client files read, as found: a later build of the client changes them.
+    inputs: BTreeMap<String, Input>,
     archives: BTreeMap<String, ArchiveReport>,
     families: FamilyReport,
+}
+
+/// Size and modification time (Unix seconds) of a client file.
+#[derive(Serialize)]
+struct Input {
+    size: u64,
+    modified: u64,
+}
+
+impl Input {
+    fn of(path: &Path) -> Result<Self> {
+        let metadata =
+            fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
+        let modified = metadata
+            .modified()?
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |time| time.as_secs());
+        Ok(Self {
+            size: metadata.len(),
+            modified,
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -143,17 +172,19 @@ pub fn run(arguments: &Arguments) -> Result<()> {
     archives.insert("classes.jar".to_owned(), decoded.report());
 
     // Libraries and JDK: plain records only.
-    for (input, output) in [
-        ("libs.jar", "libs.jar"),
-        ("win64/java/lib/modules", "jdk.jar"),
-    ] {
+    for (input, output) in [("libs.jar", "libs.jar"), (INPUTS[2], "jdk.jar")] {
         let (decoded, _) = client.archive(&arguments.game.join(input))?;
         write_jar(&arguments.out.join(output), &decoded)?;
         archives.insert(input.to_owned(), decoded.report());
     }
 
+    let inputs = INPUTS
+        .iter()
+        .map(|input| Ok(((*input).to_owned(), Input::of(&arguments.game.join(input))?)))
+        .collect::<Result<_>>()?;
     let report = Report {
         jvm_sha256,
+        inputs,
         archives,
         families: family_report,
     };
