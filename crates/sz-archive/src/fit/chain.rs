@@ -38,6 +38,20 @@ const PATTERNS: [&[Operation]; 7] = [
 /// Pairs the constants are searched on; the rest only check the result.
 const SEARCH_PAIRS: usize = 48;
 
+/// Times the constants of one shape are solved again with a missed pair.
+const REFINEMENTS: usize = 8;
+
+/// `solve_most` allows one pair in this many to miss.
+const OUTLIER_SHARE: usize = 20;
+
+/// Pairs in one window of `solve_most`, and windows tried.
+const WINDOW: usize = 24;
+const WINDOWS: usize = 6;
+
+/// Bit choices one shape may try. A shape that fits is found within a few
+/// hundred; a wrong one can branch at every bit without this bound.
+const NODE_BUDGET: usize = 4096;
+
 impl Chain {
     #[must_use]
     pub fn apply(&self, value: u64) -> u64 {
@@ -62,7 +76,39 @@ impl Chain {
 /// value, or `None` when no chain of the tried shapes does.
 #[must_use]
 pub fn solve(pairs: &[(u64, u64)], width: u32) -> Option<Chain> {
-    let search = &pairs[..pairs.len().min(SEARCH_PAIRS)];
+    search(&pairs[..pairs.len().min(SEARCH_PAIRS)], pairs, width, 0)
+}
+
+/// The simplest chain that maps all but a few pairs (at most one in
+/// `OUTLIER_SHARE`), with the pairs it misses: a walk can carry a few wrong
+/// words where the parser changed the stream in a way not seen. The constants
+/// are searched on windows of the pairs in turn, until one has no wrong pair.
+#[must_use]
+pub fn solve_most(pairs: &[(u64, u64)], width: u32) -> Option<(Chain, usize)> {
+    if let Some(chain) = solve(pairs, width) {
+        return Some((chain, 0));
+    }
+    let allowed = pairs.len() / OUTLIER_SHARE;
+    if allowed == 0 {
+        return None;
+    }
+    pairs
+        .chunks(WINDOW)
+        .filter(|window| window.len() == WINDOW)
+        .take(WINDOWS)
+        .find_map(|window| search(window, pairs, width, allowed))
+        .map(|chain| {
+            let missed = pairs
+                .iter()
+                .filter(|&&(raw, value)| chain.apply(raw) != value)
+                .count();
+            (chain, missed)
+        })
+}
+
+/// The simplest chain whose constants fit `search` and that misses at most
+/// `allowed` of `pairs`.
+fn search(search: &[(u64, u64)], pairs: &[(u64, u64)], width: u32, allowed: usize) -> Option<Chain> {
     let mut best: Option<Chain> = None;
 
     for pattern in PATTERNS {
@@ -72,22 +118,46 @@ pub fn solve(pairs: &[(u64, u64)], width: u32) -> Option<Chain> {
                 if best.as_ref().is_some_and(|best| best.cost() <= cost) {
                     continue;
                 }
-                let Some(constants) = constants(pattern, search, width, pre, post) else {
-                    continue;
-                };
-                let chain = Chain {
-                    width,
-                    pre,
-                    operations: pattern.iter().copied().zip(constants).collect(),
-                    post,
-                };
-                if pairs.iter().all(|&(raw, value)| chain.apply(raw) == value) {
+                if let Some(chain) = refine(pattern, search, pairs, width, pre, post, allowed) {
                     best = Some(chain);
                 }
             }
         }
     }
     best
+}
+
+/// The chain of one shape that misses at most `allowed` of `pairs`. Constants
+/// that fit `search` can still miss pairs another choice of them would fit,
+/// so a missed pair joins the search and the constants are solved again.
+fn refine(
+    pattern: &[Operation],
+    search: &[(u64, u64)],
+    pairs: &[(u64, u64)],
+    width: u32,
+    pre: u32,
+    post: u32,
+    allowed: usize,
+) -> Option<Chain> {
+    let mut search = search.to_vec();
+    for _ in 0..=REFINEMENTS {
+        let constants = constants(pattern, &search, width, pre, post)?;
+        let chain = Chain {
+            width,
+            pre,
+            operations: pattern.iter().copied().zip(constants).collect(),
+            post,
+        };
+        let mut missed = pairs
+            .iter()
+            .filter(|&&(raw, value)| chain.apply(raw) != value);
+        let first = missed.next();
+        if first.is_none() || missed.count() < allowed {
+            return Some(chain);
+        }
+        search.extend(first);
+    }
+    None
 }
 
 /// Constants for `pattern` between the rotations, solved bit by bit.
@@ -103,7 +173,8 @@ fn constants(
         .map(|&(raw, value)| (rotl(raw, pre, width), rotl(value, width - post, width)))
         .collect();
     let mut constants = vec![0u64; pattern.len()];
-    solve_bit(pattern, &inputs, width, 0, &mut constants).then_some(constants)
+    let mut budget = NODE_BUDGET;
+    solve_bit(pattern, &inputs, width, 0, &mut constants, &mut budget).then_some(constants)
 }
 
 fn solve_bit(
@@ -112,10 +183,15 @@ fn solve_bit(
     width: u32,
     bit: u32,
     constants: &mut [u64],
+    budget: &mut usize,
 ) -> bool {
     if bit == width {
         return true;
     }
+    if *budget == 0 {
+        return false;
+    }
+    *budget -= 1;
     let low = mask(bit + 1);
     for choice in 0..1u64 << pattern.len() {
         for (index, constant) in constants.iter_mut().enumerate() {
@@ -131,7 +207,7 @@ fn solve_bit(
             }
             value == output & low
         });
-        if fits && solve_bit(pattern, inputs, width, bit + 1, constants) {
+        if fits && solve_bit(pattern, inputs, width, bit + 1, constants, budget) {
             return true;
         }
     }
@@ -189,7 +265,7 @@ impl fmt::Display for Chain {
 
 #[cfg(test)]
 mod tests {
-    use super::solve;
+    use super::{solve, solve_most};
     use crate::record::formula::Formula;
 
     /// Pairs of a known chain over spread inputs; the solved chain must agree on all words.
@@ -245,6 +321,26 @@ mod tests {
             "sub 0x1ef317f9, xor 0xcd574c03",
         ] {
             check(text, 32);
+        }
+    }
+
+    #[test]
+    fn solves_past_a_few_wrong_pairs() {
+        let formula = Formula::parse("rotl 10, xor 0x460, sub 0x102c").unwrap();
+        let mut pairs: Vec<(u64, u64)> = (0..200u64)
+            .map(|index| {
+                let raw = index.wrapping_mul(0x9e37) & 0xffff;
+                (raw, u64::from(formula.apply16(u16::try_from(raw).unwrap())))
+            })
+            .collect();
+        for index in [3, 50, 120] {
+            pairs[index].1 ^= 0x1234;
+        }
+        assert!(solve(&pairs, 16).is_none());
+        let (chain, missed) = solve_most(&pairs, 16).unwrap();
+        assert_eq!(missed, 3);
+        for raw in 0..=u16::MAX {
+            assert_eq!(chain.apply(u64::from(raw)), u64::from(formula.apply16(raw)));
         }
     }
 

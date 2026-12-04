@@ -72,6 +72,8 @@ Add-Content $PROFILE "function sz { & '$PWD\target\release\sz.exe' @args }"
 `<папка клиента>` — например
 `C:\Program Files (x86)\Steam\steamapps\common\STALZONE\bin_global`.
 
+Как загрузить в игру свой класс, по шагам: [docs/own-classes.md](docs/own-classes.md).
+
 ### Запущенная игра
 
 В игру пишут только `patch --apply`, `restore` и `load`, остальные команды только читают.

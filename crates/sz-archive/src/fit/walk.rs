@@ -1,0 +1,194 @@
+//! A record walked in step with the same class in plain form: the header and
+//! the constant pool, the raw words at each place and the values they stand for.
+//!
+//! The walk reads the scalars of the stream as the parser left it, so the
+//! changes the parser made are already in. What it needs of the format is
+//! only the structure in code: Utf8 and Integer have no variant byte, a Utf8
+//! length is a little-endian word, Long and Double are eight plain bytes.
+//! Which custom tag is which comes from the plain entry at the same index.
+
+use crate::record::Pool;
+use crate::record::pool::{
+    CLASS, DOUBLE, Entry, FIELD, FLOAT, INTEGER, INTERFACE_METHOD, LONG, METHOD, NAME_AND_TYPE,
+    STRING, UTF8,
+};
+use crate::{Error, Result};
+
+/// The header of the record: raw words and the plain values.
+#[derive(Clone, Debug)]
+pub struct Header {
+    pub major: (u16, u16),
+    pub minor: (u16, u16),
+    pub pool_count: (u16, u16),
+}
+
+/// What a pool entry holds in the record and in the plain class.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Payload {
+    /// The little-endian length word and the length.
+    Utf8 { word: u16, length: u16 },
+    /// Integer and Float: the raw u32 and the value bits.
+    Number { raw: u32, value: u32 },
+    /// Long and Double: eight bytes as they are.
+    Wide,
+    /// Class and String: the raw word and the index.
+    Index { raw: u16, value: u16 },
+    /// Member references and `NameAndType`: two raw words and the two indexes.
+    Pair { raw: [u16; 2], value: [u16; 2] },
+}
+
+/// One pool entry of the record.
+#[derive(Clone, Debug)]
+pub struct PoolEntry {
+    /// Offset of the tag byte in the stream.
+    pub start: usize,
+    pub tag: u8,
+    /// The standard tag of the plain entry.
+    pub standard: u8,
+    pub variant: Option<u8>,
+    pub payload: Payload,
+}
+
+#[derive(Clone, Debug)]
+pub struct Walk {
+    pub header: Header,
+    pub entries: Vec<PoolEntry>,
+    /// Offset of the first byte after the pool.
+    pub end: usize,
+}
+
+/// Walk `scalars` (of the stream as the parser left it) along `class`.
+///
+/// # Errors
+///
+/// The class has entries the record format has no place for (invokedynamic),
+/// or the record does not line up with the class: plain bytes differ.
+#[allow(clippy::too_many_lines)] // one entry kind per arm
+pub fn walk(scalars: &[u8], class: &[u8]) -> Result<Walk> {
+    let plain = Pool::of_class(class)?;
+    let word = |at: usize| -> Result<u16> {
+        scalars
+            .get(at..at + 2)
+            .map(|bytes| u16::from_be_bytes([bytes[0], bytes[1]]))
+            .ok_or_else(|| Error::Record("the record ends inside the pool".into()))
+    };
+    let plain_word = |at: usize| u16::from_be_bytes([class[at], class[at + 1]]);
+
+    let header = Header {
+        minor: (word(4)?, plain_word(4)),
+        major: (word(2)?, plain_word(6)),
+        pool_count: (word(6)?, plain_word(8)),
+    };
+
+    let mut entries = Vec::new();
+    let mut cursor = 8;
+    let mut index = 1;
+    while index < plain.0.len() {
+        let start = cursor;
+        let byte = |at: usize| -> Result<u8> {
+            scalars
+                .get(at)
+                .copied()
+                .ok_or_else(|| Error::Record("the record ends inside the pool".into()))
+        };
+        let tag = byte(cursor)?;
+        cursor += 1;
+        let entry = &plain.0[index];
+        let standard = standard_tag(entry);
+
+        let mut variant = None;
+        if !matches!(standard, UTF8 | INTEGER) {
+            variant = Some(byte(cursor)?);
+            cursor += 1;
+        }
+
+        let payload = match entry {
+            Entry::Utf8(text) => {
+                let raw = scalars
+                    .get(cursor..cursor + 2 + text.len())
+                    .ok_or_else(|| Error::Record("the record ends inside a Utf8 entry".into()))?;
+                if raw[2..] != text[..] {
+                    return Err(Error::Record(format!(
+                        "pool entry {index} at {start:#x}: the Utf8 bytes {} differ from the class: {}",
+                        hex::encode(&raw[2..]),
+                        hex::encode(text)
+                    )));
+                }
+                cursor += 2 + text.len();
+                Payload::Utf8 {
+                    word: u16::from_le_bytes([raw[0], raw[1]]),
+                    length: u16::try_from(text.len()).unwrap_or(u16::MAX),
+                }
+            }
+            Entry::Number(LONG | DOUBLE, value) => {
+                let raw = scalars.get(cursor..cursor + 8);
+                if raw != Some(value.as_slice()) {
+                    return Err(Error::Record(format!(
+                        "pool entry {index} at {start:#x}: the Long or Double bytes differ from the class"
+                    )));
+                }
+                cursor += 8;
+                Payload::Wide
+            }
+            Entry::Number(_, value) => {
+                let raw = u32::from(word(cursor)?) << 16 | u32::from(word(cursor + 2)?);
+                cursor += 4;
+                Payload::Number {
+                    raw,
+                    value: u32::from_be_bytes(value.as_slice().try_into().unwrap_or_default()),
+                }
+            }
+            &Entry::Class(value) | &Entry::String(value) => {
+                let raw = word(cursor)?;
+                cursor += 2;
+                Payload::Index { raw, value }
+            }
+            &Entry::Pair(_, first, second) => {
+                let raw = [word(cursor)?, word(cursor + 2)?];
+                cursor += 4;
+                Payload::Pair {
+                    raw,
+                    value: [first, second],
+                }
+            }
+            Entry::Empty => {
+                return Err(Error::Record(format!("pool entry {index} is empty")));
+            }
+        };
+
+        entries.push(PoolEntry {
+            start,
+            tag,
+            standard,
+            variant,
+            payload,
+        });
+        index += if matches!(standard, LONG | DOUBLE) {
+            2
+        } else {
+            1
+        };
+    }
+
+    Ok(Walk {
+        header,
+        entries,
+        end: cursor,
+    })
+}
+
+fn standard_tag(entry: &Entry) -> u8 {
+    match entry {
+        Entry::Empty => 0,
+        Entry::Utf8(_) => UTF8,
+        Entry::Number(tag, _) | Entry::Pair(tag, _, _) => *tag,
+        Entry::Class(_) => CLASS,
+        Entry::String(_) => STRING,
+    }
+}
+
+/// Standard tags whose entries are a pair of indexes.
+pub const PAIR_TAGS: [u8; 4] = [FIELD, METHOD, INTERFACE_METHOD, NAME_AND_TYPE];
+
+/// Standard tags of four-byte numbers.
+pub const NUMBER_TAGS: [u8; 2] = [INTEGER, FLOAT];

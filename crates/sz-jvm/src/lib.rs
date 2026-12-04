@@ -33,7 +33,7 @@ pub use discover::discover;
 pub use fields::Field;
 pub use layout::Layout;
 pub use methods::{Code, Handler, Method};
-pub use parser::{DEFAULT_LIMIT, Parser, ParserTrace};
+pub use parser::{INSTRUCTIONS_PER_BYTE, Parser, ParserTrace};
 pub use runtime::Jvm;
 pub use values::{Object, Value};
 

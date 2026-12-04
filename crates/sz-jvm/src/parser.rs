@@ -26,8 +26,9 @@ const THREAD_LIVE_MEMBER: u64 = 0x378;
 const TEB_TLS_SLOTS: u64 = 0x1480;
 const TLS_SLOT_COUNT: u64 = 64;
 
-/// Instructions one record may take; the largest records need a few hundred million.
-pub const DEFAULT_LIMIT: usize = 2_000_000_000;
+/// Instructions one byte of a record may take: a 1200-byte record takes 2.1
+/// million, nearly all to decrypt it byte by byte.
+pub const INSTRUCTIONS_PER_BYTE: usize = 10_000;
 
 /// Bytes the buffer must share with the decrypted stream to be recognised.
 const RECOGNISED_PREFIX: usize = 16;
@@ -55,7 +56,7 @@ impl ParserTrace {
 
 /// The game, ready to parse records in the emulator.
 pub struct Parser<'p> {
-    memory: Memory<'p>,
+    process: &'p Process,
     entry: u64,
     teb: u64,
     thread: u64,
@@ -69,10 +70,9 @@ impl<'p> Parser<'p> {
     ///
     /// No game thread holds a `JavaThread`, or the thread list cannot be read.
     pub fn new(process: &'p Process, jvm: &LiveModule, entry_rva: u32) -> Result<Self> {
-        let memory = Memory::new(process);
-        let (teb, thread) = java_thread(&memory, process, jvm)?;
+        let (teb, thread) = java_thread(&Memory::new(process), process, jvm)?;
         Ok(Self {
-            memory,
+            process,
             entry: jvm.base() + u64::from(entry_rva),
             teb,
             thread,
@@ -126,7 +126,10 @@ impl<'p> Parser<'p> {
 
         let mut recognise = Recognise::new(stream);
         let mut accesses = Vec::new();
-        let emulator = Emulator::new(&self.memory, vec![self.teb]);
+        // Pages of the game, read anew for each record: the game runs on and
+        // its heap changes under a copy kept from an earlier record.
+        let memory = Memory::new(self.process);
+        let emulator = Emulator::new(&memory, vec![self.teb]);
         let finish = emulator
             .trace_memory(&call, &mut |access| match access {
                 MemoryAccess::Write { address, bytes } => {

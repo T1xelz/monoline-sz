@@ -3,9 +3,13 @@
 //! (docs/data-discovery.md, 7b).
 
 mod chain;
+mod compare;
 pub mod events;
+pub mod pool;
+pub mod walk;
 
-pub use chain::{Chain, solve};
+pub use chain::{Chain, solve, solve_most};
+pub use compare::{Report, compare};
 
 /// One access of the parser to its stream buffer, at an offset into the stream.
 #[derive(Clone, Debug, PartialEq, Eq)]

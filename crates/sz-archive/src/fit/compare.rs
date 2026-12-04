@@ -1,0 +1,315 @@
+//! How a fitted format compares with a saved one: the test of the fit on a
+//! build whose format is known. Formulas are compared as functions on the
+//! words that stand for values up to the largest one seen (pool indexes are
+//! small, so their high bits never show), masks without the zero bytes at
+//! their ends.
+
+use std::collections::HashSet;
+use std::fmt::Write;
+
+use super::chain::Chain;
+use super::pool::{Fitted, FittedPool, Mask, TAG_NAMES, before_fixups};
+use crate::record::Format;
+use crate::record::format::Mask as SavedMask;
+use crate::record::formula::Formula;
+use crate::tables::{ParserKey, Tables};
+
+/// Words a 32-bit formula is compared on.
+const SAMPLES_32: u64 = 1 << 14;
+
+/// The agreement, place by place: `(place, same, note)`.
+pub type Report = Vec<(String, bool, String)>;
+
+#[must_use]
+#[allow(clippy::too_many_lines)] // one report, place by place
+pub fn compare(fitted: &FittedPool, format: &Format, tables: &Tables) -> Report {
+    let mut report = Report::new();
+    let saved = &format.pool;
+
+    let mut formula = |place: &str, fitted: Option<&Fitted>, saved: Option<&Formula>, width| {
+        report.push(formula_line(place, fitted, saved, width, &|_| true));
+    };
+    formula(
+        "header.pool_count",
+        fitted.pool_count.as_ref(),
+        Some(&format.header.pool_count),
+        16,
+    );
+    formula(
+        "header.major",
+        fitted.major.as_ref(),
+        Some(&format.header.major),
+        16,
+    );
+    formula(
+        "header.minor",
+        fitted.minor.as_ref(),
+        Some(&format.header.minor),
+        16,
+    );
+    formula(
+        "pool.integer",
+        fitted.integer.as_ref(),
+        Some(&saved.integer),
+        32,
+    );
+    for (name, fitted_map, saved_map, width) in [
+        ("class", &fitted.class, &saved.class, 16),
+        ("string", &fitted.string, &saved.string, 16),
+        ("float", &fitted.float, &saved.float, 32),
+    ] {
+        for variant in union(fitted_map.keys().copied(), saved_map.keys().copied()) {
+            formula(
+                &format!("pool.{name}.{variant:#04x}"),
+                fitted_map.get(&variant),
+                saved_map.get(&variant),
+                width,
+            );
+        }
+    }
+
+    // Only words a length can stand for: the fixups leave some never made.
+    let made: HashSet<u64> = (0..=u16::MAX)
+        .map(|length| u64::from(before_fixups(length)))
+        .collect();
+    report.push(formula_line(
+        "pool.utf8_length",
+        fitted.utf8_length.as_ref(),
+        Some(&saved.utf8_length),
+        16,
+        &|value| made.contains(&value),
+    ));
+
+    for (key, pair) in &fitted.pairs {
+        for (output, (source, fitted_output)) in pair.outputs.iter().enumerate() {
+            let place = format!("pool.pairs.{key:#06x}[{output}]");
+            let Some(saved_pair) = saved.pairs.get(key) else {
+                report.push((place, false, "not in the saved format".into()));
+                continue;
+            };
+            let (saved_source, saved_formula) = &saved_pair.outputs[output];
+            if source != saved_source {
+                report.push((
+                    place,
+                    false,
+                    format!("from word {source}, saved {saved_source}"),
+                ));
+                continue;
+            }
+            report.push(formula_line(
+                &place,
+                Some(fitted_output),
+                Some(saved_formula),
+                16,
+                &|_| true,
+            ));
+        }
+    }
+    for key in saved
+        .pairs
+        .keys()
+        .filter(|key| !fitted.pairs.contains_key(key))
+    {
+        report.push((format!("pool.pairs.{key:#06x}"), false, "not seen".into()));
+    }
+
+    for (name, standard) in TAG_NAMES {
+        let saved_tag = saved_tag(format, name);
+        let found = fitted.tags.get(&standard).copied();
+        report.push((
+            format!("pool.tags.{name}"),
+            found == Some(saved_tag),
+            format!("{found:x?}, saved {saved_tag:#04x}"),
+        ));
+    }
+
+    report.push(mask_line(
+        "pool.entry_xor",
+        fitted.entry_xor.as_ref(),
+        Some(&saved.entry_xor),
+    ));
+    for key in union(fitted.xors.keys().copied(), saved.xors.keys().copied()) {
+        report.push(mask_line(
+            &format!("pool.xors.{key:#06x}"),
+            fitted.xors.get(&key),
+            saved.xors.get(&key),
+        ));
+    }
+    for key in union(fitted.swaps.keys().copied(), saved.swaps.keys().copied()) {
+        let found = fitted.swaps.get(&key);
+        let known = saved.swaps.get(&key);
+        let same = match (found, known) {
+            (Some(found), Some(known)) => {
+                known.offset == 0
+                    && (found.left, found.right, found.width)
+                        == (known.left, known.right, known.width)
+            }
+            _ => false,
+        };
+        report.push((
+            format!("pool.swaps.{key:#06x}"),
+            same,
+            format!("{found:?}, saved {known:?}"),
+        ));
+    }
+
+    for (key, substitution) in &fitted.substitutions {
+        let parser_key = ParserKey {
+            tag: (key >> 8) as u8,
+            variant: (key & 0xff) as u8,
+        };
+        let place = format!("substitutions.{key:#06x}");
+        let Some(saved) = tables.substitutions.get(&parser_key) else {
+            report.push((place, false, "not in the saved tables".into()));
+            continue;
+        };
+        let agrees = substitution
+            .seen
+            .iter()
+            .all(|(&old, &new)| saved.table[usize::from(old)] == new);
+        let same = agrees
+            && usize::from(saved.offset) == substitution.offset
+            && usize::from(saved.width) == substitution.width;
+        report.push((
+            place,
+            same,
+            format!(
+                "{} bytes seen at {:#x}+{}, saved at {:#x}+{}",
+                substitution.seen.len(),
+                substitution.offset,
+                substitution.width,
+                saved.offset,
+                saved.width
+            ),
+        ));
+    }
+
+    report
+}
+
+/// Keys of both maps, sorted, each once.
+fn union<K: Ord + Copy>(fitted: impl Iterator<Item = K>, saved: impl Iterator<Item = K>) -> Vec<K> {
+    let mut all: Vec<K> = fitted.chain(saved).collect();
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
+/// `possible`: whether a value can occur at all.
+fn formula_line(
+    place: &str,
+    fitted: Option<&Fitted>,
+    saved: Option<&Formula>,
+    width: u32,
+    possible: &dyn Fn(u64) -> bool,
+) -> (String, bool, String) {
+    let Some(fitted) = fitted else {
+        return (place.to_owned(), false, "not seen".into());
+    };
+    let Some(chain) = &fitted.chain else {
+        return (
+            place.to_owned(),
+            false,
+            format!("no chain fits {} pairs", fitted.pairs),
+        );
+    };
+    let Some(saved) = saved else {
+        return (
+            place.to_owned(),
+            false,
+            format!("{chain}: not in the saved format"),
+        );
+    };
+    let (within, all) = differing(chain, saved, width, fitted.largest, possible);
+    let mut note = format!(
+        "{chain} ({} pairs, values up to {:#x})",
+        fitted.pairs, fitted.largest
+    );
+    if fitted.missed > 0 {
+        let _ = write!(note, ", {} pairs missed", fitted.missed);
+    }
+    if within > 0 {
+        let _ = write!(note, ": differs on {within} words");
+    } else if all > 0 {
+        let _ = write!(note, ", differs only beyond: on {all} words");
+    }
+    (place.to_owned(), within == 0, note)
+}
+
+/// Words on which the chain and the saved formula give different values:
+/// those the saved one maps to a possible value up to `largest`, and all.
+fn differing(
+    chain: &Chain,
+    saved: &Formula,
+    width: u32,
+    largest: u64,
+    possible: &dyn Fn(u64) -> bool,
+) -> (u64, u64) {
+    let words: Vec<u64> = if width == 16 {
+        (0..=u64::from(u16::MAX)).collect()
+    } else {
+        (0..SAMPLES_32)
+            .map(|index| index.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32)
+            .collect()
+    };
+    let (mut within, mut all) = (0, 0);
+    for word in words {
+        let expected = if width == 16 {
+            u64::from(saved.apply16(u16::try_from(word).unwrap_or_default()))
+        } else {
+            u64::from(saved.apply32(u32::try_from(word).unwrap_or_default()))
+        };
+        if chain.apply(word) != expected {
+            all += 1;
+            if expected <= largest && possible(expected) {
+                within += 1;
+            }
+        }
+    }
+    (within, all)
+}
+
+/// A mask without zero bytes at its ends: zeros change nothing.
+fn trimmed(offset: usize, bytes: &[u8]) -> (usize, Vec<u8>) {
+    let first = bytes
+        .iter()
+        .position(|&byte| byte != 0)
+        .unwrap_or(bytes.len());
+    let last = bytes
+        .iter()
+        .rposition(|&byte| byte != 0)
+        .map_or(first, |at| at + 1);
+    (offset + first, bytes[first..last].to_vec())
+}
+
+fn mask_line(
+    place: &str,
+    fitted: Option<&Mask>,
+    saved: Option<&SavedMask>,
+) -> (String, bool, String) {
+    let found = fitted.map(|mask| trimmed(mask.offset, &mask.bytes));
+    let known = saved.map(|mask| trimmed(mask.offset, &mask.bytes));
+    let show = |mask: &Option<(usize, Vec<u8>)>| {
+        mask.as_ref().map_or("none".to_owned(), |(offset, bytes)| {
+            format!("{offset:#x} {}", hex::encode(bytes))
+        })
+    };
+    (
+        place.to_owned(),
+        found == known,
+        format!("{}, saved {}", show(&found), show(&known)),
+    )
+}
+
+fn saved_tag(format: &Format, name: &str) -> u8 {
+    let tags = format.pool.tags;
+    match name {
+        "utf8" => tags.utf8,
+        "integer" => tags.integer,
+        "float" => tags.float,
+        "long" => tags.long,
+        "double" => tags.double,
+        "class" => tags.class,
+        _ => tags.string,
+    }
+}

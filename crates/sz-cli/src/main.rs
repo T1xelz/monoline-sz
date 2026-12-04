@@ -7,6 +7,7 @@ mod decode;
 mod deobfuscate;
 mod encode;
 mod format;
+mod format_fit;
 mod live;
 mod outputs;
 mod patch;

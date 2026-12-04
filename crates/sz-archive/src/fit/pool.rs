@@ -1,0 +1,388 @@
+//! The header and constant pool part of the format, fitted from walks and
+//! the parser's changes.
+
+use std::collections::BTreeMap;
+
+use super::chain::{Chain, solve_most};
+use super::events::{Change, Kind};
+use super::walk::{Payload, Walk};
+use crate::record::pool::{CLASS, DOUBLE, FLOAT, INTEGER, LONG, STRING, UTF8};
+
+/// What the cursor is past an entry's start when the parser changes the stream:
+/// before the tag (every entry); per key from after the tag and variant up to
+/// the end of the entry (some keys change it after the payload is read).
+const ENTRY_PHASE: usize = 1;
+const KEY_PHASE: usize = 3;
+
+/// A formula with what it was fitted on.
+#[derive(Clone, Debug)]
+pub struct Fitted {
+    pub chain: Option<Chain>,
+    pub pairs: usize,
+    /// Pairs the chain does not map: wrong words in the walks.
+    pub missed: usize,
+    /// The largest value seen: the chain is only known to hold up to it.
+    pub largest: u64,
+}
+
+/// Bytes xored at `offset` from the entry start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mask {
+    pub offset: usize,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Swap {
+    pub left: usize,
+    pub right: usize,
+    pub width: usize,
+}
+
+/// A byte substitution of `width` bytes at `offset`: the byte pairs seen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Substitution {
+    pub offset: usize,
+    pub width: usize,
+    pub seen: BTreeMap<u8, u8>,
+}
+
+/// A pair entry: its standard tag and, per output, the source word and formula.
+#[derive(Clone, Debug)]
+pub struct PairFormat {
+    pub standard: u8,
+    pub outputs: [(usize, Fitted); 2],
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct FittedPool {
+    pub records: usize,
+    /// Standard tag → custom tag.
+    pub tags: BTreeMap<u8, u8>,
+    pub pool_count: Option<Fitted>,
+    pub major: Option<Fitted>,
+    pub minor: Option<Fitted>,
+    /// Before the parser's fixups (docs/record-format.md).
+    pub utf8_length: Option<Fitted>,
+    pub integer: Option<Fitted>,
+    pub class: BTreeMap<u8, Fitted>,
+    pub string: BTreeMap<u8, Fitted>,
+    pub float: BTreeMap<u8, Fitted>,
+    pub pairs: BTreeMap<u16, PairFormat>,
+    pub entry_xor: Option<Mask>,
+    pub xors: BTreeMap<u16, Mask>,
+    pub swaps: BTreeMap<u16, Swap>,
+    pub substitutions: BTreeMap<u16, Substitution>,
+    /// What did not agree between records.
+    pub problems: Vec<String>,
+}
+
+#[derive(Default)]
+struct Pairs {
+    header: [Vec<(u64, u64)>; 3],
+    utf8: Vec<(u64, u64)>,
+    integer: Vec<(u64, u64)>,
+    class: BTreeMap<u8, Vec<(u64, u64)>>,
+    string: BTreeMap<u8, Vec<(u64, u64)>>,
+    float: BTreeMap<u8, Vec<(u64, u64)>>,
+    members: BTreeMap<u16, (u8, Vec<PairWords>)>,
+}
+
+/// Raw words and values of a pair entry.
+type PairWords = ([u16; 2], [u16; 2]);
+
+/// Rewrites by (offset, width): old and new bytes.
+type Rewrites<'a> = BTreeMap<(usize, usize), Vec<(&'a [u8], &'a [u8])>>;
+
+/// Fit the pool part of the format from walked records and their changes.
+#[must_use]
+pub fn fit(records: &[(Walk, Vec<Change>)]) -> FittedPool {
+    let mut fitted = FittedPool {
+        records: records.len(),
+        ..FittedPool::default()
+    };
+    let mut pairs = Pairs::default();
+    let mut tags: BTreeMap<u8, BTreeMap<u8, usize>> = BTreeMap::new();
+
+    for (walk, _) in records {
+        let header = &walk.header;
+        for (index, (raw, value)) in [header.pool_count, header.major, header.minor]
+            .into_iter()
+            .enumerate()
+        {
+            pairs.header[index].push((u64::from(raw), u64::from(value)));
+        }
+        for entry in &walk.entries {
+            *tags
+                .entry(entry.standard)
+                .or_default()
+                .entry(entry.tag)
+                .or_default() += 1;
+            let variant = entry.variant.unwrap_or(0);
+            match entry.payload {
+                Payload::Utf8 { word, length } => {
+                    pairs
+                        .utf8
+                        .push((u64::from(word), u64::from(before_fixups(length))));
+                }
+                Payload::Number { raw, value } if entry.standard == INTEGER => {
+                    pairs.integer.push((u64::from(raw), u64::from(value)));
+                }
+                Payload::Number { raw, value } => pairs
+                    .float
+                    .entry(variant)
+                    .or_default()
+                    .push((u64::from(raw), u64::from(value))),
+                Payload::Index { raw, value } => {
+                    let by_variant = if entry.standard == CLASS {
+                        &mut pairs.class
+                    } else {
+                        &mut pairs.string
+                    };
+                    by_variant
+                        .entry(variant)
+                        .or_default()
+                        .push((u64::from(raw), u64::from(value)));
+                }
+                Payload::Pair { raw, value } => {
+                    let key = u16::from(entry.tag) << 8 | u16::from(variant);
+                    let (_, seen) = pairs
+                        .members
+                        .entry(key)
+                        .or_insert_with(|| (entry.standard, Vec::new()));
+                    seen.push((raw, value));
+                }
+                Payload::Wide => {}
+            }
+        }
+    }
+
+    for (standard, customs) in tags {
+        if customs.len() > 1 {
+            fitted.problems.push(format!(
+                "standard tag {standard} has several custom tags: {customs:x?}"
+            ));
+        }
+        if let Some((&custom, _)) = customs.iter().max_by_key(|(_, count)| **count) {
+            fitted.tags.insert(standard, custom);
+        }
+    }
+
+    let [pool_count, major, minor] = pairs.header.map(|seen| fit_one(&seen, 16));
+    fitted.pool_count = Some(pool_count);
+    fitted.major = Some(major);
+    fitted.minor = Some(minor);
+    fitted.utf8_length = Some(fit_one(&pairs.utf8, 16));
+    fitted.integer = Some(fit_one(&pairs.integer, 32));
+    fitted.class = fit_each(&pairs.class, 16);
+    fitted.string = fit_each(&pairs.string, 16);
+    fitted.float = fit_each(&pairs.float, 32);
+    fitted.pairs = pairs
+        .members
+        .iter()
+        .map(|(&key, (standard, seen))| (key, fit_pair(*standard, seen)))
+        .collect();
+
+    changes(records, &mut fitted);
+    fitted
+}
+
+/// The length before the parser's fixups: the inverse of `record::pool::utf8_length`.
+pub(crate) fn before_fixups(length: u16) -> u16 {
+    let value = length ^ ((length & 0x4000) << 1);
+    if value & 0x200 == 0 {
+        value.wrapping_add(0x400)
+    } else {
+        value
+    }
+}
+
+fn fit_one(pairs: &[(u64, u64)], width: u32) -> Fitted {
+    let solved = if pairs.is_empty() {
+        None
+    } else {
+        solve_most(pairs, width)
+    };
+    let missed = solved.as_ref().map_or(0, |(_, missed)| *missed);
+    Fitted {
+        chain: solved.map(|(chain, _)| chain),
+        pairs: pairs.len(),
+        missed,
+        largest: pairs.iter().map(|&(_, value)| value).max().unwrap_or(0),
+    }
+}
+
+fn fit_each(by_variant: &BTreeMap<u8, Vec<(u64, u64)>>, width: u32) -> BTreeMap<u8, Fitted> {
+    by_variant
+        .iter()
+        .map(|(&variant, pairs)| (variant, fit_one(pairs, width)))
+        .collect()
+}
+
+/// Each output from the input word that a chain fits; the other word when both do
+/// (the decoder reads the two words in either order).
+fn fit_pair(standard: u8, seen: &[PairWords]) -> PairFormat {
+    let fit_output = |output: usize, avoid: Option<usize>| {
+        let mut sources = [0usize, 1];
+        if avoid == Some(0) {
+            sources.swap(0, 1);
+        }
+        for source in sources {
+            let pairs: Vec<(u64, u64)> = seen
+                .iter()
+                .map(|(raw, value)| (u64::from(raw[source]), u64::from(value[output])))
+                .collect();
+            let fitted = fit_one(&pairs, 16);
+            if fitted.chain.is_some() {
+                return (source, fitted);
+            }
+        }
+        (
+            0,
+            Fitted {
+                chain: None,
+                pairs: seen.len(),
+                missed: 0,
+                largest: 0,
+            },
+        )
+    };
+    let first = fit_output(0, None);
+    let second = fit_output(1, Some(first.0));
+    PairFormat {
+        standard,
+        outputs: [first, second],
+    }
+}
+
+/// The parser's changes, put to the entries they were made at.
+fn changes(records: &[(Walk, Vec<Change>)], fitted: &mut FittedPool) {
+    let mut entry_masks: BTreeMap<(usize, Vec<u8>), usize> = BTreeMap::new();
+    let mut keyed: BTreeMap<u16, Vec<Kind>> = BTreeMap::new();
+
+    for (walk, record_changes) in records {
+        for change in record_changes {
+            // The entry the cursor is in: from one tag to the next.
+            let index = walk
+                .entries
+                .partition_point(|entry| entry.start + ENTRY_PHASE <= change.cursor);
+            let Some(entry) = index.checked_sub(1).map(|index| &walk.entries[index]) else {
+                continue;
+            };
+            let relative = relative_to(&change.kind, entry.start);
+            if change.cursor == entry.start + ENTRY_PHASE {
+                if let Kind::Rewrite { offset, old, new } = relative {
+                    let mask: Vec<u8> = old.iter().zip(&new).map(|(a, b)| a ^ b).collect();
+                    *entry_masks.entry((offset, mask)).or_default() += 1;
+                }
+            } else if change.cursor >= entry.start + KEY_PHASE
+                && let Some(variant) = entry.variant
+            {
+                let key = u16::from(entry.tag) << 8 | u16::from(variant);
+                keyed.entry(key).or_default().push(relative);
+            }
+        }
+    }
+
+    // The whole mask is seen where it fits in the stream; the most common one is it.
+    fitted.entry_xor = entry_masks
+        .into_iter()
+        .max_by_key(|((_, mask), count)| (*count, mask.len()))
+        .map(|((offset, bytes), _)| Mask { offset, bytes });
+
+    for (key, kinds) in keyed {
+        keyed_changes(key, &kinds, fitted);
+    }
+}
+
+fn relative_to(kind: &Kind, start: usize) -> Kind {
+    match kind {
+        Kind::Rewrite { offset, old, new } => Kind::Rewrite {
+            offset: offset - start,
+            old: old.clone(),
+            new: new.clone(),
+        },
+        Kind::Swap { left, right, width } => Kind::Swap {
+            left: left - start,
+            right: right - start,
+            width: *width,
+        },
+    }
+}
+
+/// The changes of one key: a swap, a xor (the same mask every time) and a
+/// substitution (the same byte for the same byte).
+fn keyed_changes(key: u16, kinds: &[Kind], fitted: &mut FittedPool) {
+    let mut rewrites: Rewrites = BTreeMap::new();
+    for kind in kinds {
+        match kind {
+            Kind::Swap { left, right, width } => {
+                let swap = Swap {
+                    left: *left,
+                    right: *right,
+                    width: *width,
+                };
+                match fitted.swaps.get(&key) {
+                    Some(known) if *known != swap => fitted.problems.push(format!(
+                        "key {key:#06x}: swaps differ: {known:?} and {swap:?}"
+                    )),
+                    _ => {
+                        fitted.swaps.insert(key, swap);
+                    }
+                }
+            }
+            Kind::Rewrite { offset, old, new } => rewrites
+                .entry((*offset, old.len()))
+                .or_default()
+                .push((old, new)),
+        }
+    }
+
+    for ((offset, width), seen) in rewrites {
+        let masks: Vec<Vec<u8>> = seen
+            .iter()
+            .map(|(old, new)| old.iter().zip(*new).map(|(a, b)| a ^ b).collect())
+            .collect();
+        if masks.windows(2).all(|pair| pair[0] == pair[1]) {
+            fitted.xors.insert(
+                key,
+                Mask {
+                    offset,
+                    bytes: masks[0].clone(),
+                },
+            );
+            continue;
+        }
+        let mut table = BTreeMap::new();
+        let consistent = seen.iter().all(|(old, new)| {
+            old.iter()
+                .zip(*new)
+                .all(|(a, b)| *table.entry(*a).or_insert(*b) == *b)
+        });
+        if consistent {
+            fitted.substitutions.insert(
+                key,
+                Substitution {
+                    offset,
+                    width,
+                    seen: table,
+                },
+            );
+        } else {
+            fitted.problems.push(format!(
+                "key {key:#06x}: a change at {offset:#x} of {width} bytes is neither a xor nor a substitution"
+            ));
+        }
+    }
+}
+
+/// Standard tags with custom ones in the format's `tags` table, by its key names.
+pub const TAG_NAMES: [(&str, u8); 7] = [
+    ("utf8", UTF8),
+    ("integer", INTEGER),
+    ("float", FLOAT),
+    ("long", LONG),
+    ("double", DOUBLE),
+    ("class", CLASS),
+    ("string", STRING),
+];

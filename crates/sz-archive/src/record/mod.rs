@@ -39,7 +39,7 @@ mod encode_class;
 mod encode_pool;
 pub mod format;
 pub(crate) mod formula;
-mod pool;
+pub(crate) mod pool;
 pub mod runtime;
 
 use std::collections::HashSet;
