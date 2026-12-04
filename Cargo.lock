@@ -3231,6 +3231,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "thiserror 2.0.21",
  "toml",
  "zip",
@@ -3252,6 +3253,7 @@ dependencies = [
  "sz-jvm",
  "sz-patch",
  "sz-process",
+ "tempfile",
  "zip",
 ]
 

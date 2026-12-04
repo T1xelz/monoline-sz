@@ -48,6 +48,24 @@ pub fn compare(fitted: &FittedPool, format: &Format, tables: &Tables) -> Report 
         16,
     );
     formula(
+        "class.flags",
+        fitted.class_flags.as_ref(),
+        Some(&format.class.flags),
+        16,
+    );
+    formula(
+        "class.super",
+        fitted.class_super.as_ref(),
+        Some(&format.class.super_index),
+        16,
+    );
+    formula(
+        "class.interface",
+        fitted.class_interface.as_ref(),
+        Some(&format.class.interface),
+        16,
+    );
+    formula(
         "pool.integer",
         fitted.integer.as_ref(),
         Some(&saved.integer),
@@ -87,6 +105,17 @@ pub fn compare(fitted: &FittedPool, format: &Format, tables: &Tables) -> Report 
                 report.push((place, false, "not in the saved format".into()));
                 continue;
             };
+            if pair.standard != saved_pair.standard_tag {
+                report.push((
+                    place,
+                    false,
+                    format!(
+                        "standard tag {}, saved {}",
+                        pair.standard, saved_pair.standard_tag
+                    ),
+                ));
+                continue;
+            }
             let (saved_source, saved_formula) = &saved_pair.outputs[output];
             if source != saved_source {
                 report.push((
@@ -105,11 +134,13 @@ pub fn compare(fitted: &FittedPool, format: &Format, tables: &Tables) -> Report 
             ));
         }
     }
-    for key in saved
+    let mut unseen: Vec<_> = saved
         .pairs
         .keys()
         .filter(|key| !fitted.pairs.contains_key(key))
-    {
+        .collect();
+    unseen.sort_unstable();
+    for key in unseen {
         report.push((format!("pool.pairs.{key:#06x}"), false, "not seen".into()));
     }
 
@@ -120,6 +151,20 @@ pub fn compare(fitted: &FittedPool, format: &Format, tables: &Tables) -> Report 
             format!("pool.tags.{name}"),
             found == Some(saved_tag),
             format!("{found:x?}, saved {saved_tag:#04x}"),
+        ));
+    }
+    for (name, found, known) in [
+        ("class.this_word", fitted.this_word, format.class.this_word),
+        (
+            "class.interface_word",
+            fitted.interface_base,
+            format.class.interface_word,
+        ),
+    ] {
+        report.push((
+            name.into(),
+            found == Some(known),
+            format!("{found:x?}, saved {known:#06x}"),
         ));
     }
 
@@ -153,12 +198,22 @@ pub fn compare(fitted: &FittedPool, format: &Format, tables: &Tables) -> Report 
         ));
     }
 
-    for (key, substitution) in &fitted.substitutions {
+    for key in union(
+        fitted.substitutions.keys().copied(),
+        tables
+            .substitutions
+            .keys()
+            .map(|key| u16::from_be_bytes([key.tag, key.variant])),
+    ) {
+        let place = format!("substitutions.{key:#06x}");
+        let Some(substitution) = fitted.substitutions.get(&key) else {
+            report.push((place, false, "not seen".into()));
+            continue;
+        };
         let parser_key = ParserKey {
             tag: (key >> 8) as u8,
             variant: (key & 0xff) as u8,
         };
-        let place = format!("substitutions.{key:#06x}");
         let Some(saved) = tables.substitutions.get(&parser_key) else {
             report.push((place, false, "not in the saved tables".into()));
             continue;
@@ -233,7 +288,7 @@ fn formula_line(
     } else if all > 0 {
         let _ = write!(note, ", differs only beyond: on {all} words");
     }
-    (place.to_owned(), within == 0, note)
+    (place.to_owned(), within == 0 && fitted.missed == 0, note)
 }
 
 /// Words on which the chain and the saved formula give different values:
@@ -311,5 +366,25 @@ fn saved_tag(format: &Format, name: &str) -> u8 {
         "double" => tags.double,
         "class" => tags.class,
         _ => tags.string,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Fitted, Formula, formula_line};
+    use crate::fit::chain::solve;
+
+    #[test]
+    fn a_matching_chain_with_missed_observations_is_not_an_agreement() {
+        let saved = Formula::parse("xor 0x0").unwrap();
+        let mut fitted = Fitted {
+            chain: solve(&[(1, 1), (2, 2)], 16),
+            pairs: 3,
+            missed: 1,
+            largest: 3,
+        };
+        assert!(!formula_line("test", Some(&fitted), Some(&saved), 16, &|_| true).1);
+        fitted.missed = 0;
+        assert!(formula_line("test", Some(&fitted), Some(&saved), 16, &|_| true).1);
     }
 }

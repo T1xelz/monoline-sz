@@ -12,6 +12,18 @@ fn saved() -> Tables {
     Tables::load(&path, JVM_SHA256).expect("saved tables load")
 }
 
+#[test]
+fn cache_key_must_match_the_build_inside() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("tables.json");
+    let fixture = include_str!("../../../data/jvm-tables.json");
+    std::fs::write(&path, fixture.replacen(JVM_SHA256, &"0".repeat(64), 1)).unwrap();
+    assert!(matches!(
+        Tables::load_all(&path),
+        Err(Error::InvalidTable { .. })
+    ));
+}
+
 /// A fake `jvm.dll`: every saved table placed at its saved location.
 fn memory_of(tables: &Tables) -> BTreeMap<u32, Vec<u8>> {
     let cipher = &tables.cipher;

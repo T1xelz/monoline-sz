@@ -125,10 +125,16 @@ impl Tables {
                 source,
             })?;
 
-        raw.into_values()
-            .map(|raw| {
+        raw.into_iter()
+            .map(|(sha, raw)| {
                 let tables = Self::from_raw(raw)?;
-                Ok((tables.jvm_sha256.clone(), tables))
+                if tables.jvm_sha256 != sha {
+                    return Err(invalid(
+                        &sha,
+                        format!("contains tables for jvm.dll {}", tables.jvm_sha256),
+                    ));
+                }
+                Ok((sha, tables))
             })
             .collect()
     }
@@ -198,35 +204,7 @@ impl Tables {
     ///
     /// The file cannot be read or written, or is not a tables file.
     pub fn save(&self, path: &Path) -> Result<()> {
-        let mut all: BTreeMap<String, serde_json::Value> = match fs::read_to_string(path) {
-            Ok(text) => serde_json::from_str(&text).map_err(|source| Error::Json {
-                path: path.to_owned(),
-                source,
-            })?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-            Err(source) => {
-                return Err(Error::Io {
-                    path: path.to_owned(),
-                    source,
-                });
-            }
-        };
-
-        let json_error = |source| Error::Json {
-            path: path.to_owned(),
-            source,
-        };
-        all.insert(
-            self.jvm_sha256.clone(),
-            serde_json::to_value(self.to_raw()).map_err(json_error)?,
-        );
-
-        let text = serde_json::to_string_pretty(&all).map_err(json_error)? + "\n";
-
-        fs::write(path, text).map_err(|source| Error::Io {
-            path: path.to_owned(),
-            source,
-        })
+        crate::build_cache::save(path, &self.jvm_sha256, &self.to_raw())
     }
 
     fn to_raw(&self) -> RawTables {

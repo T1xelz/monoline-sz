@@ -24,6 +24,12 @@ pub struct Chain {
     post: u32,
 }
 
+impl serde::Serialize for Chain {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
 /// Operation patterns by length; repeating an operation adds nothing.
 const PATTERNS: [&[Operation]; 7] = [
     &[],

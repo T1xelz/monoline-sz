@@ -15,7 +15,7 @@ const ENTRY_PHASE: usize = 1;
 const KEY_PHASE: usize = 3;
 
 /// A formula with what it was fitted on.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct Fitted {
     pub chain: Option<Chain>,
     pub pairs: usize,
@@ -26,13 +26,13 @@ pub struct Fitted {
 }
 
 /// Bytes xored at `offset` from the entry start.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Mask {
     pub offset: usize,
     pub bytes: Vec<u8>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Swap {
     pub left: usize,
     pub right: usize,
@@ -40,7 +40,7 @@ pub struct Swap {
 }
 
 /// A byte substitution of `width` bytes at `offset`: the byte pairs seen.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Substitution {
     pub offset: usize,
     pub width: usize,
@@ -48,13 +48,13 @@ pub struct Substitution {
 }
 
 /// A pair entry: its standard tag and, per output, the source word and formula.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct PairFormat {
     pub standard: u8,
     pub outputs: [(usize, Fitted); 2],
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct FittedPool {
     pub records: usize,
     /// Standard tag → custom tag.
@@ -62,6 +62,11 @@ pub struct FittedPool {
     pub pool_count: Option<Fitted>,
     pub major: Option<Fitted>,
     pub minor: Option<Fitted>,
+    pub class_flags: Option<Fitted>,
+    pub class_super: Option<Fitted>,
+    pub class_interface: Option<Fitted>,
+    pub this_word: Option<u16>,
+    pub interface_base: Option<u16>,
     /// Before the parser's fixups (docs/record-format.md).
     pub utf8_length: Option<Fitted>,
     pub integer: Option<Fitted>,
@@ -80,6 +85,7 @@ pub struct FittedPool {
 #[derive(Default)]
 struct Pairs {
     header: [Vec<(u64, u64)>; 3],
+    class_header: [Vec<(u64, u64)>; 3],
     utf8: Vec<(u64, u64)>,
     integer: Vec<(u64, u64)>,
     class: BTreeMap<u8, Vec<(u64, u64)>>,
@@ -112,6 +118,10 @@ pub fn fit(records: &[(Walk, Vec<Change>)]) -> FittedPool {
         {
             pairs.header[index].push((u64::from(raw), u64::from(value)));
         }
+        let convert = |(raw, value)| (u64::from(raw), u64::from(value));
+        pairs.class_header[0].push(convert(walk.class.flags));
+        pairs.class_header[1].extend(walk.class.super_index.map(convert));
+        pairs.class_header[2].extend(walk.class.interfaces.iter().copied().map(convert));
         for entry in &walk.entries {
             *tags
                 .entry(entry.standard)
@@ -172,6 +182,11 @@ pub fn fit(records: &[(Walk, Vec<Change>)]) -> FittedPool {
     fitted.pool_count = Some(pool_count);
     fitted.major = Some(major);
     fitted.minor = Some(minor);
+    let [flags, super_index, interfaces] = pairs.class_header.map(|seen| fit_one(&seen, 16));
+    fitted.class_flags = Some(flags);
+    fitted.class_super = Some(super_index);
+    fitted.class_interface = Some(interfaces);
+    fit_class_constants(records, &mut fitted);
     fitted.utf8_length = Some(fit_one(&pairs.utf8, 16));
     fitted.integer = Some(fit_one(&pairs.integer, 32));
     fitted.class = fit_each(&pairs.class, 16);
@@ -185,6 +200,22 @@ pub fn fit(records: &[(Walk, Vec<Change>)]) -> FittedPool {
 
     changes(records, &mut fitted);
     fitted
+}
+
+fn fit_class_constants(records: &[(Walk, Vec<Change>)], fitted: &mut FittedPool) {
+    let mut constant = |name, read: fn(&Walk) -> u16| {
+        let first = read(&records.first()?.0);
+        if records.iter().all(|(walk, _)| read(walk) == first) {
+            Some(first)
+        } else {
+            fitted
+                .problems
+                .push(format!("class header {name} differs between records"));
+            None
+        }
+    };
+    fitted.this_word = constant("this_word", |walk| walk.class.this_word);
+    fitted.interface_base = constant("interface_word", |walk| walk.class.interface_base);
 }
 
 /// The length before the parser's fixups: the inverse of `record::pool::utf8_length`.
@@ -262,6 +293,9 @@ fn changes(records: &[(Walk, Vec<Change>)], fitted: &mut FittedPool) {
 
     for (walk, record_changes) in records {
         for change in record_changes {
+            if change.cursor > walk.end {
+                continue;
+            }
             // The entry the cursor is in: from one tag to the next.
             let index = walk
                 .entries

@@ -201,12 +201,18 @@ impl Layout {
         if saved.get("version").and_then(serde_json::Value::as_u64) != Some(VERSION.into()) {
             return Ok(None);
         }
-        serde_json::from_value(saved)
-            .map(Some)
-            .map_err(|source| Error::Json {
-                path: path.to_owned(),
-                source,
-            })
+        let layout: Self = serde_json::from_value(saved).map_err(|source| Error::Json {
+            path: path.to_owned(),
+            source,
+        })?;
+        if layout.jvm_sha256 != jvm_sha256 {
+            return Err(Error::Layout(format!(
+                "{}: entry for {jvm_sha256} contains layout for {}",
+                path.display(),
+                layout.jvm_sha256
+            )));
+        }
+        Ok(Some(layout))
     }
 
     /// Save into the layout file next to the other builds, replacing this build.
@@ -215,22 +221,7 @@ impl Layout {
     ///
     /// The file cannot be read or written, or is not a layout file.
     pub fn save(&self, path: &Path) -> Result<()> {
-        let json_error = |source| Error::Json {
-            path: path.to_owned(),
-            source,
-        };
-
-        let mut all = read_all(path)?;
-        all.insert(
-            self.jvm_sha256.clone(),
-            serde_json::to_value(self).map_err(json_error)?,
-        );
-
-        let text = serde_json::to_string_pretty(&all).map_err(json_error)? + "\n";
-        fs::write(path, text).map_err(|source| Error::Io {
-            path: path.to_owned(),
-            source,
-        })
+        Ok(sz_archive::build_cache::save(path, &self.jvm_sha256, self)?)
     }
 }
 
@@ -370,6 +361,10 @@ mod tests {
         );
         assert_eq!(Layout::load(&path, "other").unwrap(), None, "older version");
         assert_eq!(Layout::load(&path, "missing").unwrap(), None);
+
+        let sha = &first_build().jvm_sha256;
+        std::fs::write(&path, text.replacen(sha, "wrong-build", 1)).unwrap();
+        assert!(Layout::load(&path, "wrong-build").is_err());
 
         std::fs::remove_dir_all(folder).unwrap();
     }

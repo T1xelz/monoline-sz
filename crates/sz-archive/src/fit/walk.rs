@@ -7,6 +7,8 @@
 //! length is a little-endian word, Long and Double are eight plain bytes.
 //! Which custom tag is which comes from the plain entry at the same index.
 
+use std::collections::BTreeSet;
+
 use crate::record::Pool;
 use crate::record::pool::{
     CLASS, DOUBLE, Entry, FIELD, FLOAT, INTEGER, INTERFACE_METHOD, LONG, METHOD, NAME_AND_TYPE,
@@ -55,6 +57,31 @@ pub struct Walk {
     pub entries: Vec<PoolEntry>,
     /// Offset of the first byte after the pool.
     pub end: usize,
+    pub class: ClassHeader,
+}
+
+/// Words after the pool, paired with the same class's standard header.
+#[derive(Clone, Debug)]
+pub struct ClassHeader {
+    pub flags: (u16, u16),
+    pub this_word: u16,
+    pub interface_base: u16,
+    pub super_index: Option<(u16, u16)>,
+    pub interfaces: Vec<(u16, u16)>,
+}
+
+/// Constant kinds that are easy to miss when sampling only by record size.
+///
+/// # Errors
+///
+/// The class pool is invalid or contains unsupported entries.
+pub fn rare_tags(class: &[u8]) -> Result<BTreeSet<u8>> {
+    Ok(Pool::of_class(class)?
+        .0
+        .iter()
+        .map(standard_tag)
+        .filter(|tag| matches!(*tag, STRING | FLOAT | LONG | DOUBLE))
+        .collect())
 }
 
 /// Walk `scalars` (of the stream as the parser left it) along `class`.
@@ -65,7 +92,11 @@ pub struct Walk {
 /// or the record does not line up with the class: plain bytes differ.
 #[allow(clippy::too_many_lines)] // one entry kind per arm
 pub fn walk(scalars: &[u8], class: &[u8]) -> Result<Walk> {
-    let plain = Pool::of_class(class)?;
+    let (plain, plain_pool_size) = Pool::parse_prefix(
+        class
+            .get(8..)
+            .ok_or_else(|| Error::Record("class file is cut short".into()))?,
+    )?;
     let word = |at: usize| -> Result<u16> {
         scalars
             .get(at..at + 2)
@@ -174,6 +205,38 @@ pub fn walk(scalars: &[u8], class: &[u8]) -> Result<Walk> {
         header,
         entries,
         end: cursor,
+        class: class_header(&scalars[cursor..], &class[8 + plain_pool_size..])?,
+    })
+}
+
+fn class_header(raw: &[u8], plain: &[u8]) -> Result<ClassHeader> {
+    fn word(bytes: &[u8], offset: usize) -> Result<u16> {
+        let pair = bytes
+            .get(offset..offset + 2)
+            .ok_or_else(|| Error::Record("class header ends before all interface words".into()))?;
+        Ok(u16::from_be_bytes([pair[0], pair[1]]))
+    }
+
+    let count = word(plain, 6)?;
+    let interface_word = word(raw, 2)?;
+    let interface_base = count
+        .checked_mul(256)
+        .and_then(|delta| interface_word.checked_sub(delta))
+        .ok_or_else(|| {
+            Error::Record("class header interface count cannot fit the record word".into())
+        })?;
+    let super_index = word(plain, 4)?;
+    Ok(ClassHeader {
+        flags: (word(raw, 0)?, word(plain, 0)?),
+        this_word: word(raw, 4)?,
+        interface_base,
+        super_index: (super_index != 0).then_some((word(raw, 6)?, super_index)),
+        interfaces: (0..usize::from(count))
+            .map(|index| {
+                let offset = 8 + index * 2;
+                Ok((word(raw, offset)?, word(plain, offset)?))
+            })
+            .collect::<Result<_>>()?,
     })
 }
 
@@ -192,3 +255,21 @@ pub const PAIR_TAGS: [u8; 4] = [FIELD, METHOD, INTERFACE_METHOD, NAME_AND_TYPE];
 
 /// Standard tags of four-byte numbers.
 pub const NUMBER_TAGS: [u8; 2] = [INTEGER, FLOAT];
+
+#[cfg(test)]
+mod tests {
+    use super::class_header;
+
+    #[test]
+    fn aligns_class_words_and_checks_the_interface_list() {
+        let plain = [0, 0x21, 0, 2, 0, 4, 0, 1, 0, 6];
+        let raw = [0x12, 0x34, 0x23, 0x45, 0xab, 0xcd, 0x34, 0x56, 0x77, 0x88];
+        let header = class_header(&raw, &plain).unwrap();
+        assert_eq!(header.flags, (0x1234, 0x21));
+        assert_eq!(header.this_word, 0xabcd);
+        assert_eq!(header.interface_base, 0x2245);
+        assert_eq!(header.super_index, Some((0x3456, 4)));
+        assert_eq!(header.interfaces, [(0x7788, 6)]);
+        assert!(class_header(&raw[..9], &plain).is_err());
+    }
+}

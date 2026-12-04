@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use sz_archive::fit::Access;
 use sz_archive::fit::events::{changes, parsed};
 use sz_archive::fit::walk::walk;
@@ -19,6 +19,8 @@ use sz_jvm::{INSTRUCTIONS_PER_BYTE, Parser, ParserTrace};
 use sz_process::{LiveModule, Process};
 
 use crate::tables::Client;
+
+const KNOWN_BUILD: &str = "39719e60586819b11dee9dc04ed64077da8f7d09ad1025a0b148d7b9f78a44cb";
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -45,12 +47,22 @@ pub struct Game {
     process: String,
 
     /// RVA of the parser wrapper (inside JVM_DefineClassWithSource) in jvm.dll.
-    /// shortcut: the default is the known build's; find it for a new build (7d).
-    #[arg(long, value_parser = parse_rva, default_value = "0x1de3890")]
-    pub entry: u32,
+    /// Required for builds without a known parser entry.
+    #[arg(long, value_parser = parse_rva)]
+    entry: Option<u32>,
 }
 
 impl Game {
+    pub fn parser_entry(&self, jvm_sha256: &str) -> Result<u32> {
+        if let Some(entry) = self.entry {
+            return Ok(entry);
+        }
+        if jvm_sha256 == KNOWN_BUILD {
+            return Ok(0x1de_3890);
+        }
+        bail!("no known parser entry for jvm.dll {jvm_sha256}; pass --entry for this build");
+    }
+
     /// The game process, its jvm.dll, the hash of it and the cipher of its saved tables.
     pub fn open(&self) -> Result<(Process, LiveModule, String, Tables)> {
         let process = match self.pid {
@@ -95,7 +107,8 @@ pub fn run(command: &Command) -> Result<()> {
 
 fn run_trace(arguments: &Trace) -> Result<()> {
     let client = &arguments.game.client;
-    let (process, jvm, _, tables) = arguments.game.open()?;
+    let (process, jvm, jvm_sha256, tables) = arguments.game.open()?;
+    let parser_entry = arguments.game.parser_entry(&jvm_sha256)?;
     let cipher = Cipher::new(&tables.cipher)?;
 
     let classes = Container::open(&client.game.join("classes.jar"))?;
@@ -106,7 +119,7 @@ fn run_trace(arguments: &Trace) -> Result<()> {
     let record = classes.read_record(&cipher, &entry, &Cipher::iv(&entry)?)?;
 
     let started = Instant::now();
-    let parser = Parser::new(&process, &jvm, arguments.game.entry)?;
+    let parser = Parser::new(&process, &jvm, parser_entry)?;
     let trace = parser.trace(
         &arguments.class,
         &encrypted,

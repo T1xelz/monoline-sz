@@ -10,6 +10,8 @@ __pycache__/
 .gradle/
 .kotlin/
 *.log
+data/*.json.lock
+data/.sz-cache-*
 
 # Editors, OS and AI-agent local state
 .claude/

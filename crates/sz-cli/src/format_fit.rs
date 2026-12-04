@@ -7,14 +7,17 @@
 //! the formulas, tags and the parser's changes. With a saved format for the
 //! build, the result is compared with it.
 
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
+use serde_json::{Value, json};
 use sz_archive::fit::events::{Change, changes, parsed};
-use sz_archive::fit::walk::{Walk, walk};
+use sz_archive::fit::walk::{Walk, rare_tags, walk};
 use sz_archive::fit::{compare, pool};
 use sz_archive::{Cipher, Container, Format};
 use sz_jvm::{INSTRUCTIONS_PER_BYTE, Parser};
@@ -33,27 +36,26 @@ pub struct Fit {
     plain: PathBuf,
 
     /// Records to trace; more see more variants.
-    #[arg(long, default_value_t = 200)]
-    records: usize,
+    #[arg(long, default_value = "200")]
+    records: std::num::NonZeroUsize,
 
     /// Largest record to trace, in bytes: tracing time grows with the size.
     #[arg(long, default_value_t = 6000)]
     largest: usize,
+
+    /// Save a JSON report with candidates and evidence counts. Creates a new file.
+    #[arg(long)]
+    report: Option<PathBuf>,
 }
 
 /// Runs of the parser on one record before it counts as failed.
 const ATTEMPTS: usize = 3;
 
-/// A record with what the parser did to it and its plain class.
-struct Traced {
-    walk: Walk,
-    changes: Vec<Change>,
-}
-
 pub fn run(arguments: &Fit) -> Result<()> {
     let started = Instant::now();
     let client = &arguments.game.client;
     let (process, jvm, jvm_sha256, tables) = arguments.game.open()?;
+    let entry = arguments.game.parser_entry(&jvm_sha256)?;
     let cipher = Cipher::new(&tables.cipher)?;
     let classes = Container::open(&client.game.join("classes.jar"))?;
     let plain = Container::open(&arguments.plain)?;
@@ -65,9 +67,8 @@ pub fn run(arguments: &Fit) -> Result<()> {
         arguments.plain.display()
     );
 
-    let entry = arguments.game.entry;
     let done = AtomicUsize::new(0);
-    let traced: Vec<Result<Traced, String>> = chosen
+    let traced: Vec<_> = chosen
         .par_iter()
         .map_init(
             || Parser::new(&process, &jvm, entry).map_err(|error| error.to_string()),
@@ -108,16 +109,12 @@ pub fn run(arguments: &Fit) -> Result<()> {
         bail!("no record could be traced and walked");
     }
 
-    let walked: Vec<(Walk, Vec<Change>)> = records
-        .into_iter()
-        .map(|traced| (traced.walk, traced.changes))
-        .collect();
-    let fitted = pool::fit(&walked);
+    let fitted = pool::fit(&records);
     for problem in &fitted.problems {
         println!("  problem: {problem}");
     }
 
-    match Format::load(&client.data.join("formats"), &jvm_sha256) {
+    let comparison = match Format::load(&client.data.join("formats"), &jvm_sha256) {
         Ok(saved) => {
             let report = compare(&fitted, &saved, &tables);
             let same = report.iter().filter(|(_, same, _)| *same).count();
@@ -129,22 +126,69 @@ pub fn run(arguments: &Fit) -> Result<()> {
                 let mark = if *same { "  " } else { "! " };
                 println!("{mark}{place}: {note}");
             }
+            Some(report)
         }
-        Err(error) => println!("no saved format to compare with: {error}"),
+        Err(sz_archive::Error::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {
+            println!("no saved format to compare with for {jvm_sha256}");
+            None
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if let Some(path) = &arguments.report {
+        write_report(
+            path,
+            &json!({
+                "version": 1,
+                "jvm_sha256": jvm_sha256,
+                "parser_entry": entry,
+                "plain_jar": arguments.plain,
+                "classes_jar": client.game.join("classes.jar"),
+                "record_limit": arguments.records,
+                "largest_record": arguments.largest,
+                "chosen_classes": chosen.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+                "failures": failed,
+                "fit": fitted,
+                "comparison": comparison,
+            }),
+        )?;
+        println!("saved fit report to {}", path.display());
     }
     Ok(())
 }
 
-/// Records of classes.jar whose class is in the plain jar, spread over the
-/// sizes up to `largest`.
+fn write_report(path: &Path, report: &Value) -> Result<()> {
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temporary = tempfile::NamedTempFile::new_in(directory)
+        .with_context(|| format!("create temporary report in {}", directory.display()))?;
+    serde_json::to_writer_pretty(&mut temporary, report)?;
+    temporary.write_all(b"\n")?;
+    temporary.as_file().sync_all()?;
+    temporary
+        .persist_noclobber(path)
+        .with_context(|| format!("save report to {}", path.display()))?;
+    Ok(())
+}
+
+struct Candidate {
+    size: usize,
+    name: String,
+    entry: String,
+    tags: BTreeSet<u8>,
+}
+
+/// Records of classes.jar whose class is in the plain jar.
 fn choose(
     classes: &Container,
     plain: &Container,
     cipher: &Cipher,
     arguments: &Fit,
 ) -> Result<Vec<(String, String)>> {
-    let records: std::collections::HashSet<String> = classes.record_names()?.into_iter().collect();
-    let mut candidates: Vec<(usize, String, String)> = Vec::new();
+    let records: HashSet<String> = classes.record_names()?.into_iter().collect();
+    let mut candidates = Vec::new();
+    let mut unsupported = 0;
     for file in plain.names()? {
         let Some(name) = file.strip_suffix(".class") else {
             continue;
@@ -155,23 +199,76 @@ fn choose(
         }
         let size = classes.read(&entry_name)?.len();
         if size <= arguments.largest {
-            candidates.push((size, name.to_owned(), entry_name));
+            let Ok(tags) = rare_tags(&plain.read(&file)?) else {
+                unsupported += 1;
+                continue;
+            };
+            candidates.push(Candidate {
+                size,
+                name: name.to_owned(),
+                entry: entry_name,
+                tags,
+            });
         }
     }
     if candidates.is_empty() {
         bail!(
-            "no class of {} is a record of classes.jar",
-            arguments.plain.display()
+            "no supported class of {} matches a record of at most {} bytes ({unsupported} invalid or unsupported pools)",
+            arguments.plain.display(),
+            arguments.largest
         );
     }
-    candidates.sort();
-    let step = (candidates.len() / arguments.records.max(1)).max(1);
-    Ok(candidates
+    if unsupported > 0 {
+        println!("skipped {unsupported} classes with invalid or unsupported pools");
+    }
+    candidates.sort_unstable_by(|a, b| (a.size, &a.name).cmp(&(b.size, &b.name)));
+    let chosen = sample(&candidates, arguments.records.get());
+    Ok(chosen
         .into_iter()
-        .step_by(step)
-        .take(arguments.records)
-        .map(|(_, name, entry_name)| (name, entry_name))
+        .map(|index| {
+            let candidate = &candidates[index];
+            (candidate.name.clone(), candidate.entry.clone())
+        })
         .collect())
+}
+
+/// Reserve up to half the budget for evenly spread examples of rare kinds.
+/// Fill the rest across the size range, including its upper end.
+fn sample(candidates: &[Candidate], limit: usize) -> BTreeSet<usize> {
+    let limit = limit.min(candidates.len());
+    let mut by_tag: BTreeMap<u8, Vec<usize>> = BTreeMap::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        for &tag in &candidate.tags {
+            by_tag.entry(tag).or_default().push(index);
+        }
+    }
+    let mut groups: Vec<_> = by_tag.into_values().collect();
+    groups.sort_by_key(Vec::len);
+    let mut chosen = BTreeSet::new();
+    let rare_budget = limit / 2;
+    let per_tag = rare_budget.div_ceil(groups.len().max(1));
+    for mut group in groups {
+        group.retain(|index| !chosen.contains(index));
+        let count = per_tag.min(group.len()).min(rare_budget - chosen.len());
+        chosen.extend(spread(&group, count));
+    }
+    let remaining: Vec<_> = (0..candidates.len())
+        .filter(|index| !chosen.contains(index))
+        .collect();
+    let count = limit - chosen.len();
+    chosen.extend(spread(&remaining, count));
+    chosen
+}
+
+fn spread(indices: &[usize], count: usize) -> impl Iterator<Item = usize> + '_ {
+    (0..count).map(move |slot| {
+        let index = if count == 1 {
+            indices.len() / 2
+        } else {
+            slot * (indices.len() - 1) / (count - 1)
+        };
+        indices[index]
+    })
 }
 
 fn trace(
@@ -181,7 +278,7 @@ fn trace(
     cipher: &Cipher,
     name: &str,
     entry_name: &str,
-) -> Result<Traced> {
+) -> Result<(Walk, Vec<Change>)> {
     let encrypted = classes.read(entry_name)?;
     let record = classes.read_record(cipher, entry_name, &Cipher::iv(entry_name)?)?;
     let class = plain
@@ -206,7 +303,7 @@ fn trace(
                 }
                 let changes = changes(&record.stream, &traced.accesses);
                 let walk = walk(&cipher.scalars(&parsed(&record.stream, &changes)), &class)?;
-                Ok(Traced { walk, changes })
+                Ok((walk, changes))
             });
         match attempt {
             Ok(traced) => return Ok(traced),
@@ -214,4 +311,42 @@ fn trace(
         }
     }
     Err(last.unwrap_or_else(|| anyhow::anyhow!("no attempt")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Candidate, sample, write_report};
+    use serde_json::json;
+
+    #[test]
+    fn sample_covers_rare_tags_and_fills_budget_without_duplicates() {
+        let candidates: Vec<_> = (0..20)
+            .map(|size| Candidate {
+                size,
+                name: String::new(),
+                entry: String::new(),
+                tags: match size {
+                    7 => [4, 8].into(),
+                    9 => [8].into(),
+                    _ => [].into(),
+                },
+            })
+            .collect();
+        assert_eq!(sample(&candidates, 6), [0, 5, 7, 9, 13, 19].into());
+        assert_eq!(sample(&candidates, 100).len(), candidates.len());
+        assert_eq!(sample(&candidates, 1), [10].into());
+        assert!(sample(&[], 3).is_empty());
+    }
+
+    #[test]
+    fn report_round_trips_and_preserves_existing_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("fit.json");
+        let report = json!({"fit": {"records": 2}});
+        write_report(&path, &report).unwrap();
+        assert!(write_report(&path, &json!({"fit": null})).is_err());
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved, report);
+    }
 }

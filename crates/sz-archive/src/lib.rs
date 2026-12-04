@@ -14,6 +14,7 @@
 //! - [`preload`]: the encrypted index of every class name, one record of `classes.jar`.
 //! - [`record`]: a decrypted record into a standard class file, with the format of the build.
 
+pub mod build_cache;
 pub mod cipher;
 pub mod container;
 pub mod families;
@@ -34,7 +35,7 @@ use std::path::PathBuf;
 /// Everything that can go wrong in this crate. The message names the input and the problem.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("cannot read {path}: {source}")]
+    #[error("cannot access {path}: {source}")]
     Io {
         path: PathBuf,
         source: std::io::Error,
