@@ -228,8 +228,8 @@ struct sz_mappings_Detected {
 template <class Field>
 bool sz_mappings_is_field(const Field& field, const sz_mappings_FieldRef& reference) {
     return field.is_static() == reference.is_static
-        && std::string_view(field.name) == reference.name
-        && std::string_view(field.descriptor) == reference.descriptor;
+           && std::string_view(field.name) == reference.name
+           && std::string_view(field.descriptor) == reference.descriptor;
 }
 
 template <class Fields>
@@ -306,8 +306,8 @@ sz_mappings_Detected sz_mappings_detect_variant(const sz_mappings_Class& mapped,
     if (rule_matches == 1) {
         return {sz_mappings_DetectStatus::rules, rule};
     }
-    const auto status =
-            rule_matches == 0 ? sz_mappings_DetectStatus::unknown : sz_mappings_DetectStatus::ambiguous;
+    const auto status = rule_matches == 0 ? sz_mappings_DetectStatus::unknown
+                                          : sz_mappings_DetectStatus::ambiguous;
     return {status, -1};
 }
 

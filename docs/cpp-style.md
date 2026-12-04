@@ -10,8 +10,8 @@ C++ в проекте только там, где на Rust неудобно: б
 программы ставятся с Visual Studio (компонент «C++ Clang tools»).
 
 ```powershell
-cmake --build native/build --target format        # переформатировать всё
-cmake --build native/build --target format-check  # только проверить, как в CI
+cmake --build native/jvm-bridge/build --target format        # переформатировать всё
+cmake --build native/jvm-bridge/build --target format-check  # только проверить
 ```
 
 ## Оформление
@@ -28,9 +28,9 @@ cmake --build native/build --target format-check  # только провери�
 
 - Одна команда на строке. Пустая строка между логическими шагами функции,
   между функциями и между группами полей.
-- `#include`: свой заголовок, пустая строка, стандартная библиотека, пустая
-  строка, заголовки проекта. Внутри группы — по алфавиту (это делает
-  `clang-format`).
+- `#include` группами через пустую строку: `<Windows.h>`, стандартная
+  библиотека, заголовки проекта. Внутри группы — по алфавиту. Группы
+  расставляет `clang-format`.
 
 ## Имена
 
@@ -50,7 +50,7 @@ cmake --build native/build --target format-check  # только провери�
 ## Структура
 
 - Файл — одна тема, 200–600 строк. Публичный API — в `include/sz/*.hpp`,
-  реализация — в `src/`, по файлу на тему (`fields.cpp`, `collections.cpp`).
+  реализация — в `src/`, по файлу на тему (`members.cpp`, `collections.cpp`).
   Внутренние заголовки — в `src/`.
 - Функция делает одно дело и помещается на экран (до ~60 строк). Длинную
   функцию делить на шаги с именами, а не на блоки с комментариями.

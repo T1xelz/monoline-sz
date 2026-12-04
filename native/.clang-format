@@ -21,6 +21,8 @@ AllowShortCaseLabelsOnASingleLine: false
 
 BreakBeforeBraces: Attach
 AlwaysBreakTemplateDeclarations: Yes
+BreakBeforeBinaryOperators: NonAssignment
+BreakBeforeTernaryOperators: true
 BinPackArguments: true
 BinPackParameters: true
 PointerAlignment: Left
