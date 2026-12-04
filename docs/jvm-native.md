@@ -72,12 +72,14 @@ Get-Content native/jvm-bridge/build/probe/Release/probe.log
 `protected` берёт каждый файл `<имя.класса>.e629` рядом с DLL, передаёт его в
 `ClassLoader.defineClass` системного загрузчика и инициализирует класс через
 `Class.forName`. Для проверочного класса `sz.probe.E629Probe`
-(`probe/fixture`) он ещё создаёт объект и вызывает методы.
+(`probe/fixture`) он ещё создаёт объект и вызывает методы, а
+`sz.probe.E629Numbers` при инициализации сверяет числовые константы
+([record-format.md](record-format.md)).
 
 ```powershell
 $jdk = "C:\Program Files\Eclipse Adoptium\jdk-21.0.13.10002-hotspot"
-& "$jdk\bin\javac" --release 8 -d native/jvm-bridge/build/probe/fixture native/jvm-bridge/probe/fixture/sz/probe/E629Probe.java
-.\target\release\sz.exe encode native/jvm-bridge/build/probe/fixture/sz/probe/E629Probe.class --out native/jvm-bridge/build/probe/Release --game <папка клиента>
+& "$jdk\bin\javac" --release 8 -d native/jvm-bridge/build/probe/fixture native/jvm-bridge/probe/fixture/sz/probe/*.java
+.\target\release\sz.exe encode (Get-ChildItem native/jvm-bridge/build/probe/fixture/sz/probe/*.class) --out native/jvm-bridge/build/probe/Release --game <папка клиента>
 Set-Content native/jvm-bridge/build/probe/Release/probe-steps.txt protected
 .\target\release\sz.exe live load native/jvm-bridge/build/probe/Release/sz_jvm_probe.dll
 ```
@@ -98,7 +100,7 @@ Set-Content native/jvm-bridge/build/probe/Release/probe-steps.txt protected
 | `write` | 9 ok; новый `Float` перенесён GC через 8 с, поле обновлено |
 | `reliable` | 5 ok; второй поток: 1160 чтений без ошибок |
 | `write2` | 8 ok; `pitch` в варианте LivingBase 6 закодирован |
-| `protected` | 5 ok: `E629Probe` определён, `x = 7`, `v() = 10`, `w()` считает; повтор — `LinkageError` и 4 ok |
+| `protected` | `E629Numbers`: float, long, double верны; 5 ok: `E629Probe` определён, `x = 7`, `v() = 10`, `w()` считает; повтор — `LinkageError` и 4 ok |
 
 ## Что не перенесено и почему
 
@@ -116,7 +118,38 @@ Set-Content native/jvm-bridge/build/probe/Release/probe-steps.txt protected
 - `gen_wrappers.py`, `gen_e629_probe.py`, `load-probe.ps1` заменены на
   remapper (`game.hpp`) и `sz` (`encode`, `live load`).
 
+## Классы, которые JDK создаёт на лету
+
+Защищённый загрузчик принимает в `ClassLoader.defineClass` только E629:
+обычный class-файл падает с `ClassFormatError: Incompatible magic value`.
+Поэтому в игре не работает то, что JDK генерирует сам и определяет через
+`defineClass`: `GeneratedSerializationConstructorAccessorN` при
+десериализации (`ObjectInputStream`, serializable-лямбды), прокси
+`MethodHandleProxies`, вызов `MethodHandle`. Обычные лямбды работают: их
+классы идут через `Unsafe.defineAnonymousClass`, защита его не перехватывает
+(пробы 2026-11-28).
+
+Где такие классы можно было бы кодировать на лету (замер 2026-11-28,
+`jvm.dll` `39719e60…`, только чтение, перехват не ставился):
+
+- native `defineClass1` = `jvm+0xb924c2` копирует байты в malloc-буфер и
+  зовёт `jvm+0x1de61a0` = `JVM_DefineClassWithSource(env, name, loader, bytes,
+  len, pd, source)`: RCX, RDX, R8, R9, затем стек +0x20/+0x28/+0x30;
+- на входе поток ещё в состоянии 4 (native), переход в VM (5, затем 6) — на
+  +0x63 (`jvm+0x11008e0`), дальше `jvm+0x1de3890` с JavaThread восьмым
+  аргументом. Первые 16 байт входа — обычный пролог без относительных адресов;
+- достаточно подменить буфер и длину на E629-запись, JNI-массивы не нужны.
+  Пока ждёшь, не вызывать target и не держать мьютексы, пока работает
+  оригинал: разрешение класса заходит сюда же повторно;
+- таблица JNI переставлена: `GetByteArrayRegion` — слот 408 (`+0xcc0`),
+  `ExceptionOccurred` — слот 852 (`+0x1aa0`);
+- не покрыто: `Unsafe.defineClass0`, JNI `DefineClass`, пути с ByteBuffer.
+
 ## Ограничения
+
+- GC игры — G1 (`-XX:+UseG1GC -XX:MaxGCPauseMillis=3 -Xmx3G`), сжатые oop с
+  нулевой базой, сдвиг 3. `System.gc()` не вызывать: полная сборка G1 в JDK 9
+  однопоточная и на 3 ГБ заморозит игру.
 
 - Офсеты `JavaThread` и раскладка `JavaCallWrapper` взяты из исходников
   JDK 9 и не измеряются: после обновления `jvm.dll` проверить пробой.

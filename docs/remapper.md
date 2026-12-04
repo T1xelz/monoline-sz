@@ -64,7 +64,9 @@ cargo run --release -p sz-cli -- remap
 
 Что найдено и как: скелеты и кости — `SkeletonProcessor`,
 `EntityBoneProcessor`; видимость, отряды, фракции, предыдущие позиции —
-[remapper-entity-state.md](remapper-entity-state.md).
+[remapper-entity-state.md](remapper-entity-state.md). Артефакты, предметы на
+земле, детектор — [remapper-artefacts.md](remapper-artefacts.md) (процессоров
+пока нет).
 
 ## Что изменилось при переносе
 
