@@ -38,7 +38,7 @@ mod encode_attributes;
 mod encode_class;
 mod encode_pool;
 pub mod format;
-mod formula;
+pub(crate) mod formula;
 mod pool;
 pub mod runtime;
 

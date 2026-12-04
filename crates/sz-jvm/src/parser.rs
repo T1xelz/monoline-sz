@@ -9,7 +9,8 @@
 
 use std::collections::HashMap;
 
-use sz_emulator::{Access, DATA, Emulator, Finish, Invocation, Stub};
+use sz_archive::fit::{Access, final_stream};
+use sz_emulator::{Access as MemoryAccess, DATA, Emulator, Finish, Invocation, Stub};
 use sz_process::{LiveModule, Process, exports};
 
 use crate::memory::Memory;
@@ -35,18 +36,12 @@ const RECOGNISED_PREFIX: usize = 16;
 const NAME_ADDRESS: u64 = DATA;
 const RECORD_ADDRESS: u64 = DATA + 0x1000;
 
-/// One access of the parser to its stream buffer, at an offset into the stream.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum StreamAccess {
-    Read { offset: usize, size: usize },
-    Write { offset: usize, bytes: Vec<u8> },
-}
-
 /// What the parser did with one record.
 #[derive(Debug)]
 pub struct ParserTrace {
-    /// Accesses to the stream buffer once it held the decrypted record.
-    pub accesses: Vec<StreamAccess>,
+    /// Accesses to the stream buffer from the moment it held the whole
+    /// decrypted record: the parse.
+    pub accesses: Vec<Access>,
     pub finish: Finish,
 }
 
@@ -54,20 +49,7 @@ impl ParserTrace {
     /// The stream as the parser left it: `stream` with every write applied.
     #[must_use]
     pub fn final_stream(&self, stream: &[u8]) -> Vec<u8> {
-        let mut bytes = stream.to_vec();
-        for access in &self.accesses {
-            if let StreamAccess::Write {
-                offset,
-                bytes: written,
-            } = access
-            {
-                let end = (offset + written.len()).min(bytes.len());
-                if *offset < end {
-                    bytes[*offset..end].copy_from_slice(&written[..end - offset]);
-                }
-            }
-        }
-        bytes
+        final_stream(stream, &self.accesses)
     }
 }
 
@@ -144,25 +126,27 @@ impl<'p> Parser<'p> {
 
         let mut recognise = Recognise::new(stream);
         let mut accesses = Vec::new();
-        let span = stream.len() as u64;
         let emulator = Emulator::new(&self.memory, vec![self.teb]);
         let finish = emulator
             .trace_memory(&call, &mut |access| match access {
-                Access::Write { address, bytes } => {
-                    let buffer = recognise.write(address, bytes);
-                    if let Some(offset) = buffer.and_then(|base| offset_in(base, span, address)) {
-                        accesses.push(StreamAccess::Write {
+                MemoryAccess::Write { address, bytes } => {
+                    let Some(offset) = recognise.write(address, bytes) else {
+                        return;
+                    };
+                    if recognise.decrypted() {
+                        accesses.push(Access::Write {
                             offset,
                             bytes: bytes.to_vec(),
                         });
+                    } else {
+                        recognise.decrypting(offset, bytes);
                     }
                 }
-                Access::Read { address, bytes } => {
-                    if let Some(offset) = recognise
-                        .base
-                        .and_then(|base| offset_in(base, span, address))
+                MemoryAccess::Read { address, bytes } => {
+                    if recognise.decrypted()
+                        && let Some(offset) = recognise.offset(address)
                     {
-                        accesses.push(StreamAccess::Read {
+                        accesses.push(Access::Read {
                             offset,
                             size: bytes.len(),
                         });
@@ -171,7 +155,7 @@ impl<'p> Parser<'p> {
             })
             .ok_or_else(|| Error::Parser("the emulator could not be set up".into()))?;
 
-        if recognise.base.is_none() {
+        if !recognise.decrypted() {
             return Err(Error::Parser(format!(
                 "the parser never decrypted the record (returned: {}, {} instructions)",
                 finish.returned, finish.instructions
@@ -181,13 +165,17 @@ impl<'p> Parser<'p> {
     }
 }
 
-/// Finds the parser's buffer: the parser decrypts byte by byte, in between
-/// other stores, so the last byte written at each address is kept and the
-/// buffer is where the first bytes of the stream appear.
+/// Finds the parser's buffer and the end of decryption: the parser decrypts
+/// byte by byte, in between other stores, so the last byte written at each
+/// address is kept and the buffer is where the first bytes of the stream
+/// appear. Decryption is over when the buffer holds the whole stream.
 struct Recognise<'s> {
     stream: &'s [u8],
     written: HashMap<u64, u8>,
     base: Option<u64>,
+    /// The buffer while it is decrypted, and how many of its bytes are right.
+    buffer: Vec<u8>,
+    right: usize,
 }
 
 impl<'s> Recognise<'s> {
@@ -196,14 +184,43 @@ impl<'s> Recognise<'s> {
             stream,
             written: HashMap::new(),
             base: None,
+            buffer: Vec::new(),
+            right: 0,
         }
     }
 
-    /// Note a write; the buffer's address once it is known.
-    fn write(&mut self, address: u64, bytes: &[u8]) -> Option<u64> {
-        if self.base.is_some() {
-            return self.base;
+    fn decrypted(&self) -> bool {
+        self.base.is_some() && self.right == self.stream.len()
+    }
+
+    fn offset(&self, address: u64) -> Option<usize> {
+        offset_in(self.base?, self.stream.len() as u64, address)
+    }
+
+    /// Note a write; its offset in the buffer once the buffer is known.
+    fn write(&mut self, address: u64, bytes: &[u8]) -> Option<usize> {
+        if self.base.is_none() {
+            self.find(address, bytes);
+            return None;
         }
+        self.offset(address)
+    }
+
+    /// A write while the buffer is decrypted.
+    fn decrypting(&mut self, offset: usize, bytes: &[u8]) {
+        for (at, &byte) in (offset..self.stream.len()).zip(bytes) {
+            let was = self.buffer[at] == self.stream[at];
+            self.buffer[at] = byte;
+            let is = byte == self.stream[at];
+            match (was, is) {
+                (false, true) => self.right += 1,
+                (true, false) => self.right -= 1,
+                _ => {}
+            }
+        }
+    }
+
+    fn find(&mut self, address: u64, bytes: &[u8]) {
         let last = RECOGNISED_PREFIX as u64 - 1;
         for (at, &byte) in (address..).zip(bytes) {
             self.written.insert(at, byte);
@@ -215,12 +232,26 @@ impl<'s> Recognise<'s> {
                 .zip(self.stream)
                 .all(|(address, byte)| self.written.get(&address) == Some(byte));
             if found {
+                // What else the buffer holds is not known yet: count it wrong
+                // unless an earlier write put the right byte there.
+                self.buffer = (start..)
+                    .zip(self.stream)
+                    .map(|(address, &byte)| match self.written.get(&address) {
+                        Some(&known) => known,
+                        None => !byte,
+                    })
+                    .collect();
+                self.right = self
+                    .buffer
+                    .iter()
+                    .zip(self.stream)
+                    .filter(|(known, byte)| known == byte)
+                    .count();
                 self.base = Some(start);
                 self.written = HashMap::new();
-                return self.base;
+                return;
             }
         }
-        None
     }
 }
 

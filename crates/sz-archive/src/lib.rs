@@ -18,6 +18,7 @@ pub mod cipher;
 pub mod container;
 pub mod families;
 pub mod find;
+pub mod fit;
 pub mod jar;
 pub mod preload;
 pub mod record;

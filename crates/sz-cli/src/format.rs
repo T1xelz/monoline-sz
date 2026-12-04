@@ -9,8 +9,9 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
+use sz_archive::fit::Access;
 use sz_archive::{Cipher, Container, Tables};
-use sz_jvm::{DEFAULT_LIMIT, Parser, ParserTrace, StreamAccess};
+use sz_jvm::{DEFAULT_LIMIT, Parser, ParserTrace};
 use sz_process::Process;
 
 use crate::tables::Client;
@@ -47,6 +48,10 @@ pub struct Trace {
     /// Write the stream as the parser left it to this file.
     #[arg(long)]
     out: Option<PathBuf>,
+
+    /// Write every access of the parser to the stream to this file, one per line.
+    #[arg(long)]
+    accesses: Option<PathBuf>,
 }
 
 pub fn run(command: &Command) -> Result<()> {
@@ -86,6 +91,26 @@ fn run_trace(arguments: &Trace) -> Result<()> {
 
     let last = trace.final_stream(&record.stream);
     report_changes(&trace, &record.stream, &last);
+    if let Some(path) = &arguments.accesses {
+        let lines: String = trace
+            .accesses
+            .iter()
+            .map(|access| match access {
+                Access::Read { offset, size } => format!(
+                    "r {offset:#x} {size}
+"
+                ),
+                Access::Write { offset, bytes } => {
+                    format!(
+                        "w {offset:#x} {}
+",
+                        hex::encode(bytes)
+                    )
+                }
+            })
+            .collect();
+        std::fs::write(path, lines).with_context(|| format!("cannot write {}", path.display()))?;
+    }
     if let Some(out) = &arguments.out {
         std::fs::write(out, &last).with_context(|| format!("cannot write {}", out.display()))?;
         println!("Saved to {}", out.display());
@@ -99,8 +124,8 @@ fn report_changes(trace: &ParserTrace, stream: &[u8], last: &[u8]) {
         .accesses
         .iter()
         .filter_map(|access| match access {
-            StreamAccess::Read { offset, size } => Some(offset + size),
-            StreamAccess::Write { .. } => None,
+            Access::Read { offset, size } => Some(offset + size),
+            Access::Write { .. } => None,
         })
         .max()
         .unwrap_or(0);
