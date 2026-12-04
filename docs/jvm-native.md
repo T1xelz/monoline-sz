@@ -1,27 +1,125 @@
 # jvm-native: библиотека внутри процесса игры
 
-Шаг 6 переноса. Старый код — `jvm-native` в ветке `master`: статическая
-библиотека C++ `jvm_bridge`, через которую свой код внутри процесса игры
-читает классы, поля и объекты JVM, вызывает Java-методы, пишет поля, держит
-ссылки и работает с классами игры через обёртки по выводу remapper.
+`native/jvm-bridge` — статическая библиотека C++ для своего кода внутри
+процесса игры: читать классы, поля и объекты JVM, вызывать Java-методы,
+писать поля, держать ссылки и работать с классами игры по именам из
+remapper (`game.hpp`). Правила кода — [cpp-style.md](cpp-style.md).
 
-## План
+## Сборка и тесты
 
-| # | Что | Язык | Проверка |
+Нужны Visual Studio 2022+ (C++, «C++ Clang tools») и CMake 3.25+. Unicorn
+CMake скачивает сам. Обёртки игры берутся из `out/global/mappings`
+(`sz remap`); без них собираются библиотека и тесты, но не проба.
+
+```powershell
+cmake -S native/jvm-bridge -B native/jvm-bridge/build -A x64
+cmake --build native/jvm-bridge/build --config Release -j 8
+ctest --test-dir native/jvm-bridge/build -C Release
+```
+
+Другая папка mappings: `-DSZ_JVM_MAPPINGS_DIR=<папка>` при первой команде.
+
+| Тест | Что проверяет без игры |
+|---|---|
+| `metadata_tests` | имена классов, дескрипторы и размеры элементов массивов, строки, эмуляция помощников HotSpot |
+| `mappings_tests` | выбор варианта класса, пути к полям, `game.hpp` компилируется |
+| `codec_tests` | все кодеки полей из `codec_cases.hpp` туда и обратно |
+
+## Файлы
+
+| Где | Что |
+|---|---|
+| `include/sz/jvm_bridge.hpp` | `sz_jvm_Runtime`: классы, поля, методы, объекты, строки, коллекции |
+| `include/sz/jvm_attach.hpp` | поток в JVM, `sz_jvm_call`, `sz_jvm_Global`, запись полей и элементов |
+| `include/sz/jvm_mapped.hpp` | `sz_jvm_Mapped`: классы игры по именам remapper, варианты, кодеки |
+| `include/sz/jvm_layout.hpp` | раскладка структур HotSpot этой сборки |
+| `src/` | реализация, по файлу на тему |
+| `probe/` | DLL-проба для проверки в игре |
+| `tests/` | тесты без игры |
+
+## Проба в игре
+
+Проба — DLL, которая выполняет шаги на своём потоке и пишет по файлу на шаг
+рядом с собой, а ход работы — в `probe.log`. Шаги выбираются файлом
+`probe-steps.txt` рядом с DLL (имена через пробел); без него идут только
+читающие `layout` и `methods`.
+
+```powershell
+Set-Content native/jvm-bridge/build/probe/Release/probe-steps.txt "layout methods jcall wrappers"
+.\target\release\sz.exe live load native/jvm-bridge/build/probe/Release/sz_jvm_probe.dll
+Get-Content native/jvm-bridge/build/probe/Release/probe.log
+```
+
+`sz live load` загружает в игру копию DLL с временем в имени, так что
+пробу можно пересобрать и загрузить снова без перезапуска игры.
+
+| Шаг | Файл | Что проверяет | Меняет игру |
 |---|---|---|---|
-| 6a | Правила C++ ([cpp-style.md](cpp-style.md)), `.clang-format`, `.clang-tidy` | — | форматирование старого кода по ним не ломает сборку |
-| 6b | remapper пишет C++ по этим правилам: `mappings.hpp` без пространств имён, обёртки игры `game.hpp` (вместо `gen_wrappers.py`) и случаи кодеков `codec_cases.hpp` (вместо `gen_codec_cases.py`) | Kotlin | тесты remapper; заголовки компилируются |
-| 6c | Библиотека в `native/jvm-bridge`: файлы по темам до 600 строк, без анонимных пространств имён, сборка CMake, тесты без игры | C++ | `ctest` зелёный, предупреждений `/W4` нет |
-| 6d | Проба в игре и загрузчик `sz live load` (вместо `load-probe.ps1`) | C++, Rust | шаги пробы на запущенной игре: раскладка, методы, вызовы, обёртки, запись, ссылки через GC |
-| 6e | Свои классы: `sz encode` (обычный `.class` → запись E629, вместо `encoder.py` из старого `class-repairing`) и шаг пробы `protected_class` | Rust, C++ | свой класс загружается в игре и отвечает |
+| `layout` | `jvm-layout.txt` | измеренная раскладка HotSpot | нет |
+| `methods` | `methods.txt` | все методы всех классов системного загрузчика | нет |
+| `jcall` | `jcall-probe.txt` | вызовы через `call_stub`: все типы аргументов, `invokespecial`, исключение Java | нет |
+| `wrappers` | `wrappers-probe.txt` | значения игры через `game.hpp`: игрок, мир, матрицы | нет |
+| `write` | `write-probe.txt` | запись полей с откатом; ссылка переживает перенос объекта GC | на секунды, с откатом |
+| `reliable` | `reliable-probe.txt` | глобальные ссылки через GC, один `Runtime` на два потока | нет |
+| `write2` | `write2-probe.txt` | закодированное поле (`pitch`), запись элементов массивов | на секунды, с откатом |
+| `protected` | `protected-probe.txt` | свои классы из E629-записей (ниже) | добавляет класс |
 
-Что не переносится:
+`wrappers`, `write`, `reliable`, `write2` нужен игрок в мире.
 
-- опыты, которые закрыты отрицательным результатом: пробы JNI (`runtime-jni-probe`,
-  шаг `jni`), JVMTI (`runtime-jvmti-control`, шаг `jvmti`), старый путь
-  `Unsafe.defineAnonymousClass` (шаг `defclass`), `probe_println`. Их выводы
-  остаются в этом документе;
-- правка байткода игры из DLL: её делает `sz live patch` снаружи, с проверкой
-  и откатом ([live.md](live.md));
-- `gen_wrappers.py`, `gen_e629_probe.py`, `load-probe.ps1`: Python и
-  PowerShell заменены на Kotlin (remapper) и Rust (`sz`).
+### Свои классы
+
+Игра загружает классы только как зашифрованные E629-записи. Шаг
+`protected` берёт каждый файл `<имя.класса>.e629` рядом с DLL, передаёт его в
+`ClassLoader.defineClass` системного загрузчика и инициализирует класс через
+`Class.forName`. Для проверочного класса `sz.probe.E629Probe`
+(`probe/fixture`) он ещё создаёт объект и вызывает методы.
+
+```powershell
+$jdk = "C:\Program Files\Eclipse Adoptium\jdk-21.0.13.10002-hotspot"
+& "$jdk\bin\javac" --release 8 -d native/jvm-bridge/build/probe/fixture native/jvm-bridge/probe/fixture/sz/probe/E629Probe.java
+.\target\release\sz.exe encode native/jvm-bridge/build/probe/fixture/sz/probe/E629Probe.class --out native/jvm-bridge/build/probe/Release --game <папка клиента>
+Set-Content native/jvm-bridge/build/probe/Release/probe-steps.txt protected
+.\target\release\sz.exe live load native/jvm-bridge/build/probe/Release/sz_jvm_probe.dll
+```
+
+Класс с тем же именем определяется один раз за запуск игры: при повторном
+запуске шага `defineClass` бросает `LinkageError`, шаг пишет это и проверяет
+уже загруженный класс. `sz encode` не принимает `invokedynamic` (лямбды,
+конкатенация строк в Java 9+) и `jsr`: поэтому `--release 8`.
+
+## Результат в игре (2026-12-04, клиент global)
+
+| Шаг | Результат |
+|---|---|
+| `layout` | 13 с |
+| `methods` | 29 993 класса, 227 114 методов, 0 ошибок, 9,4 мин |
+| `jcall` | 11 ok |
+| `wrappers` | игрок, здоровье, координаты, углы, мир с 4 игроками, матрицы |
+| `write` | 9 ok; новый `Float` перенесён GC через 8 с, поле обновлено |
+| `reliable` | 5 ok; второй поток: 1160 чтений без ошибок |
+| `write2` | 8 ok; `pitch` в варианте LivingBase 6 закодирован |
+| `protected` | 5 ok: `E629Probe` определён, `x = 7`, `v() = 10`, `w()` считает; повтор — `LinkageError` и 4 ok |
+
+## Что не перенесено и почему
+
+- **JNI.** Видимая таблица `env->functions` — не настоящий
+  `JNINativeInterface_`: слоты ведут в общий блок трамплинов, порядок
+  перемешан, а диспетчер пропускает вызов, только если протектор сам поставил
+  тег `0xDEAE` по `env+0x268`. Поэтому вызовы идут через `call_stub`,
+  глобальные ссылки — через `sz_jvm_Global`.
+- **JVMTI.** `GetEnv` отклоняет все версии (`JNI_EVERSION`).
+- **`Unsafe.defineAnonymousClass`** (старый шаг `defclass`) работает для
+  обычных class-файлов, но не для классов STALZONE; свои классы — через
+  E629-записи.
+- **Правка байткода игры из DLL** — её делает `sz live patch` снаружи, с
+  проверкой и откатом ([live.md](live.md)).
+- `gen_wrappers.py`, `gen_e629_probe.py`, `load-probe.ps1` заменены на
+  remapper (`game.hpp`) и `sz` (`encode`, `live load`).
+
+## Ограничения
+
+- Офсеты `JavaThread` и раскладка `JavaCallWrapper` взяты из исходников
+  JDK 9 и не измеряются: после обновления `jvm.dll` проверить пробой.
+- `sz_jvm_ObjectRef` — сырой адрес, верный до ближайшего safepoint. Между
+  двумя Java-вызовами объект держать через `sz_jvm_Global`.
+- Шаг `methods` медленный (~400 методов/с).

@@ -5,6 +5,7 @@ add_library(sz_jvm_probe SHARED
     probe.cpp
     probe_call.cpp
     probe_common.cpp
+    probe_protected.cpp
     probe_reliable.cpp
     probe_wrappers.cpp
     probe_write.cpp

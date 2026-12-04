@@ -41,11 +41,13 @@ constexpr std::array sz_probe_steps{
                       "global handles across GCs, one runtime on two threads"},
         sz_probe_Step{"write2", "write2-probe.txt", sz_probe_write2,
                       "an encoded field, array element writes"},
+        sz_probe_Step{"protected", "protected-probe.txt", sz_probe_protected,
+                      "our own classes from E629 records"},
 };
 
 static HMODULE sz_probe_module{};
 
-static std::filesystem::path sz_probe_directory() {
+std::filesystem::path sz_probe_directory() {
     wchar_t buffer[MAX_PATH]{};
     GetModuleFileNameW(sz_probe_module, buffer, MAX_PATH);
     return std::filesystem::path(buffer).parent_path();
