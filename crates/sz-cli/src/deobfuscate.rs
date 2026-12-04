@@ -4,7 +4,8 @@
 //! <in>  = out/<client>/static/decode:       classes.jar, variants/<n>.jar, libs.jar, jdk.jar
 //!                                         (no variants/ for classes from the running game)
 //! <out> = out/<client>/static/deobfuscate:  classes.jar, variants/<n>.jar, report.json,
-//!                                         logs/ (narumi), work/ (intermediate jars)
+//!                                         logs/ (narumi), work/ (intermediate jars,
+//!                                         deleted after a successful run)
 //! ```
 //!
 //! The work is done by the Java tool `sz-deobfuscator` (`jvm/deobfuscator`);
@@ -213,7 +214,10 @@ pub fn run(arguments: &Arguments) -> Result<()> {
     fs::write(&report_path, serde_json::to_string_pretty(&report)? + "\n")
         .with_context(|| format!("cannot write {}", report_path.display()))?;
 
+    // On failure work/ stays, to look at the jars of the step that failed.
     result.with_context(|| format!("report: {}", report_path.display()))?;
+    let work = layout.out.join("work");
+    fs::remove_dir_all(&work).with_context(|| format!("cannot delete {}", work.display()))?;
     println!("Written to {}", layout.out.display());
     Ok(())
 }

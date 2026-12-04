@@ -253,8 +253,10 @@ narumi с трансформерами по порядку: `StringDatInlineTran
 одного класса; её запускает `sz live show` (вкладка «Игра» окна).
 
 `sz build` = `sz decode` + `sz deobfuscate`. Итог — `out/<клиент>/static/deobfuscate`:
-`classes.jar`, `variants/<n>.jar`, `report.json`; промежуточное — в `work/`,
-логи narumi — в `logs/`.
+`classes.jar`, `variants/<n>.jar`, `report.json`; логи narumi — в `logs/`.
+Промежуточные jar (`work/`: после `fix` и базовый jar без семейств, ~240 МБ)
+удаляются после успешного прогона; если шаг упал, `work/` остаётся для
+разбора.
 
 | Клиент | Время с нуля | Классов | Загружено в HotSpot | Нужны отсутствующие |
 |---|---|---|---|---|
