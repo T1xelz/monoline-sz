@@ -26,11 +26,11 @@ const PROBLEMS: i32 = 2;
 #[derive(clap::Args)]
 pub struct Arguments {
     /// Output folder of sz deobfuscate: classes.jar and variants/<n>.jar.
-    #[arg(long, default_value = "out/deobfuscate")]
+    #[arg(long, default_value = "out/global/static/deobfuscate")]
     deobfuscated: PathBuf,
 
     /// Where the mappings are written.
-    #[arg(long, default_value = "out/remap")]
+    #[arg(long, default_value = "out/global/mappings")]
     out: PathBuf,
 
     /// A class file dumped from the game (sz live dump), as <file> or

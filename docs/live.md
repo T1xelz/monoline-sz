@@ -70,6 +70,7 @@ sz live static <name> [path]         статические поля (есть)
 sz live object <address> [path]      объект, строка или массив (есть)
 sz live layout [--rediscover]        раскладка JVM этой сборки (есть)
 sz live dump <out.jar> [classes…]    .class из памяти (есть)
+sz live show <class>                 листинг javap и исходник Vineflower одного класса (есть)
 sz live patch <class> --from <file>  правка тел методов: план, с --apply запись (есть)
 sz live restore <backup.json>        откат правки по бэкапу (есть)
 sz build --runtime                   шаги 1–2 на классах из памяти вместо архива (есть)
@@ -136,7 +137,7 @@ sz live restore <backup.json>                                              от�
 Любой отказ — и не пишется ничего. Запись (`--apply`, гарантии старого кода):
 
 1. Бэкап сохраняется до первой записи, файл создаётся только новый
-   (`out/patches/<время>-<pid>-<класс>.json` или `--backup`). В нём — запуск
+   (`out/global/runtime/patches/<время>-<pid>-<класс>.json` или `--backup`). В нём — запуск
    игры (pid, время старта процесса, sha256 и база `jvm.dll`), `Klass`, для
    каждого метода адреса `Method` и кода, байты до и после, sha256 класса из
    памяти до и после.
@@ -309,9 +310,9 @@ cargo run --release -p sz-cli -- build --runtime --game "C:\Program Files (x86)\
 ```
 
 ```
-out/runtime/input/        classes.jar (классы из памяти + ресурсы клиента),
+out/global/runtime/input/        classes.jar (классы из памяти + ресурсы клиента),
                           libs.jar, jdk.jar (из sz decode), report.json
-out/runtime/deobfuscate/  шаг 2 на этой папке, как у sz build
+out/global/runtime/deobfuscate/  шаг 2 на этой папке, как у sz build
 ```
 
 | Проверка | Результат |
@@ -339,7 +340,7 @@ out/runtime/deobfuscate/  шаг 2 на этой папке, как у sz build
 
 ```powershell
 cargo test --release -p sz-archive --test encode -- --ignored --nocapture
-$env:SZ_ENCODE_JAR = "$PWD/out/runtime/input/classes.jar"; cargo test --release -p sz-archive --test encode -- --ignored --nocapture
+$env:SZ_ENCODE_JAR = "$PWD/out/global/runtime/input/classes.jar"; cargo test --release -p sz-archive --test encode -- --ignored --nocapture
 ```
 
 | Jar | Методов | Результат |
@@ -380,7 +381,7 @@ cargo run --release -p sz-cli -- live patch org.lwjgl.Version --from Version.cla
 
 ```powershell
 cargo run --release -p sz-cli -- live patch org.lwjgl.Version --from Version.class --apply
-cargo run --release -p sz-cli -- live restore out/patches/<бэкап>.json
+cargo run --release -p sz-cli -- live restore out/global/runtime/patches/<бэкап>.json
 ```
 
 | Проверка | Результат |

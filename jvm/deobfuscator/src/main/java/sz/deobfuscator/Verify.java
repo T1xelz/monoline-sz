@@ -191,7 +191,7 @@ final class Verify {
     }
 
     /** Keeps the source of every class Vineflower writes, by internal name. */
-    private record Collector(Map<String, String> sources) implements IResultSaver {
+    record Collector(Map<String, String> sources) implements IResultSaver {
         @Override
         public void saveClassEntry(String path, String archive, String qualifiedName, String entryName, String content) {
             sources.put(qualifiedName, content);
@@ -228,7 +228,7 @@ final class Verify {
     }
 
     /** Keeps Vineflower's errors. */
-    private static final class Logger extends IFernflowerLogger {
+    static final class Logger extends IFernflowerLogger {
         private final List<String> errors;
 
         Logger(List<String> errors) {

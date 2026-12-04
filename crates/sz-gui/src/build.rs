@@ -1,13 +1,13 @@
 //! The "Сборка" tab: classes from the client or the game, mappings, the log.
 
-use std::path::Path;
-use std::process::Command;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, RichText};
 
-use crate::builds::{Build, Builds, Paths, Source, ago};
+use crate::builds::{Build, Builds, Paths, Source, ago, count};
 use crate::client::Client;
 use crate::jobs::{Jobs, Outcome, Step};
+use crate::widgets::{folder_row, open_folder};
 
 pub struct BuildTab {
     jobs: Jobs,
@@ -21,6 +21,8 @@ pub struct Context<'c> {
     pub client: Client,
     pub root: &'c Path,
     pub folder: Option<&'c Path>,
+    /// Where the client's results go.
+    pub out: PathBuf,
     /// The game process, when the running game is this client.
     pub pid: Option<u32>,
 }
@@ -40,7 +42,7 @@ impl BuildTab {
 
     /// Read what is built again: after a step, or for another client.
     pub fn refresh(&mut self, context: &Context) {
-        self.builds = Builds::read(&Paths::of(context.client, context.root), context.folder);
+        self.builds = Builds::read(&Paths::of(&context.out), context.folder);
     }
 
     pub fn busy(&self) -> bool {
@@ -83,10 +85,8 @@ impl BuildTab {
                         },
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Открыть папку результата").clicked() {
-                            let out = context.client.out(context.root);
-                            let _ = std::fs::create_dir_all(&out);
-                            let _ = Command::new("explorer").arg(out).spawn();
+                        if ui.button("Открыть папку результатов").clicked() {
+                            open_folder(&context.out);
                         }
                     });
                 });
@@ -102,7 +102,7 @@ impl BuildTab {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, context: &Context) {
-        let paths = Paths::of(context.client, context.root);
+        let paths = Paths::of(&context.out);
         let idle = !self.jobs.busy();
         let Some(folder) = context.folder else {
             ui.weak("Выберите папку клиента вверху.");
@@ -110,26 +110,34 @@ impl BuildTab {
         };
 
         egui::Grid::new("builds")
-            .num_columns(3)
-            .spacing([16.0, 10.0])
+            .num_columns(2)
+            .spacing([24.0, 6.0])
             .show(ui, |ui| {
-                ui.label(RichText::new("Классы").strong());
-                ui.label("статика (архив клиента, все варианты)");
+                ui.label(RichText::new("Классы игры").strong());
                 ui.end_row();
 
-                ui.label("");
+                ui.label("Из файлов игры — все варианты классов");
+                ui.end_row();
                 status(ui, self.builds.statics.as_ref());
-                if ui.add_enabled(idle, egui::Button::new("Собрать")).clicked() {
+                let again = if self.builds.statics.is_some() {
+                    "Собрать заново"
+                } else {
+                    "Собрать"
+                };
+                if ui
+                    .add_enabled(idle, egui::Button::new(again))
+                    .on_hover_text("расшифровать архивы клиента и убрать обфускацию")
+                    .clicked()
+                {
                     self.jobs
                         .start(vec![static_build(folder, &paths)], ui.ctx());
                 }
                 ui.end_row();
-
-                ui.label("");
-                ui.label("из игры (загруженный вариант каждого семейства)");
+                folder_row(ui, &paths.deobfuscate);
                 ui.end_row();
 
-                ui.label("");
+                ui.label("Из запущенной игры — только загруженные классы");
+                ui.end_row();
                 status(ui, self.builds.runtime.as_ref());
                 let button =
                     ui.add_enabled(idle && context.pid.is_some(), egui::Button::new("Собрать"));
@@ -144,64 +152,76 @@ impl BuildTab {
                         .start(vec![runtime_build(folder, &paths, pid)], ui.ctx());
                 }
                 ui.end_row();
+                folder_row(ui, &paths.classes(Source::Runtime));
+                ui.end_row();
 
+                // An empty row: a grid cannot take `add_space`.
+                ui.label("");
+                ui.end_row();
                 ui.label(RichText::new("Маппинги").strong());
+                ui.end_row();
+
                 ui.horizontal(|ui| {
-                    ui.label("из");
-                    ui.radio_value(&mut self.source, Source::Static, "статики");
-                    ui.radio_value(&mut self.source, Source::Runtime, "сборки из игры");
+                    ui.label("Брать классы");
+                    ui.radio_value(&mut self.source, Source::Static, "из файлов игры");
+                    ui.radio_value(&mut self.source, Source::Runtime, "из запущенной игры");
                 });
+                ui.end_row();
+                self.mappings_status(ui);
                 let ready = match self.source {
                     Source::Static => self.builds.statics.is_some(),
                     Source::Runtime => self.builds.runtime.is_some(),
                 };
                 if ui
-                    .add_enabled(idle && ready, egui::Button::new("Ремап"))
-                    .on_disabled_hover_text("сначала соберите классы")
+                    .add_enabled(idle && ready, egui::Button::new("Спарсить маппинги"))
+                    .on_hover_text("найти классы, методы и поля игры по их поведению")
+                    .on_disabled_hover_text("сначала соберите эти классы")
                     .clicked()
                 {
                     self.jobs.start(vec![remap(&paths, self.source)], ui.ctx());
                 }
                 ui.end_row();
-
-                ui.label("");
-                self.mappings_status(ui);
+                folder_row(ui, &paths.remap);
                 ui.end_row();
             });
 
-        ui.add_space(12.0);
-        let rebuild = !self.builds.statics_current();
-        let label = if rebuild {
-            "Сборка и маппинги"
-        } else {
-            "Маппинги из статики (она для этого клиента)"
-        };
-        if ui.add_enabled(idle, egui::Button::new(label)).clicked() {
-            let mut steps = Vec::new();
-            if rebuild {
-                steps.push(static_build(folder, &paths));
-            }
-            steps.push(remap(&paths, Source::Static));
-            self.jobs.start(steps, ui.ctx());
+        // One click for the usual case: the client updated, so its classes
+        // are built again and named.
+        if self.builds.statics_current() {
+            return;
         }
+        ui.add_space(16.0);
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    idle,
+                    egui::Button::new("Собрать классы и спарсить маппинги"),
+                )
+                .clicked()
+            {
+                let steps = vec![static_build(folder, &paths), remap(&paths, Source::Static)];
+                self.jobs.start(steps, ui.ctx());
+            }
+            ui.weak("классы из файлов игры соберутся заново, потом из них маппинги");
+        });
     }
 
     fn mappings_status(&self, ui: &mut egui::Ui) {
         let Some(mappings) = &self.builds.mappings else {
-            ui.weak("ещё не сделаны");
+            ui.weak("ещё не спарсены");
             return;
         };
         let source = match mappings.source {
-            Some(Source::Static) => "из статики",
-            Some(Source::Runtime) => "из игры",
-            None => "из другой сборки",
+            Some(Source::Static) => "из файлов игры",
+            Some(Source::Runtime) => "из запущенной игры",
+            None => "из других классов",
         };
         let text = format!(
-            "{}, {source}: {} классов, {} методов, {} полей",
+            "спарсены {} {source}: {}, {}, {}",
             ago(mappings.made),
-            mappings.classes,
-            mappings.methods,
-            mappings.fields
+            count(mappings.classes, ["класс", "класса", "классов"]),
+            count(mappings.methods, ["метод", "метода", "методов"]),
+            count(mappings.fields, ["поле", "поля", "полей"])
         );
         if mappings.problems == 0 {
             ui.label(text);
@@ -216,21 +236,21 @@ impl BuildTab {
 
 fn status(ui: &mut egui::Ui, build: Option<&Build>) {
     match build {
-        None => ui.weak("не собрана"),
+        None => ui.weak("ещё не собраны"),
         Some(Build {
             made,
             stale: Some(reason),
         }) => ui.colored_label(
             ui.visuals().warn_fg_color,
-            format!("{}, устарела: {reason}", ago(*made)),
+            format!("собраны {}, но устарели: {reason}", ago(*made)),
         ),
-        Some(Build { made, stale: None }) => ui.label(ago(*made)),
+        Some(Build { made, stale: None }) => ui.label(format!("собраны {}", ago(*made))),
     };
 }
 
 fn static_build(folder: &Path, paths: &Paths) -> Step {
     Step {
-        title: "Сборка статики".to_owned(),
+        title: "Классы из файлов игры".to_owned(),
         arguments: arguments([
             "build",
             "--game",
@@ -245,7 +265,7 @@ fn static_build(folder: &Path, paths: &Paths) -> Step {
 
 fn runtime_build(folder: &Path, paths: &Paths, pid: u32) -> Step {
     Step {
-        title: "Сборка из игры".to_owned(),
+        title: "Классы из запущенной игры".to_owned(),
         arguments: arguments([
             "build",
             "--game",
@@ -263,7 +283,7 @@ fn runtime_build(folder: &Path, paths: &Paths, pid: u32) -> Step {
 
 fn remap(paths: &Paths, source: Source) -> Step {
     Step {
-        title: "Ремап".to_owned(),
+        title: "Маппинги".to_owned(),
         arguments: arguments([
             "remap",
             "--deobfuscated",

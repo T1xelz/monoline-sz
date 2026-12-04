@@ -12,6 +12,7 @@ import java.util.List;
  * check &lt;classes.jar&gt; [--variant &lt;n.jar&gt;]...   structure checks
  * transform &lt;in.jar&gt; &lt;out.jar&gt; [--lib &lt;jar&gt;]... strings.dat inlined, flow cleaned (narumi)
  * verify &lt;jar&gt; [--classpath &lt;jar&gt;]... [--decompile &lt;n&gt;]   HotSpot link of every class, Vineflower sample
+ * show &lt;class&gt; &lt;out&gt; [--lib &lt;jar&gt;]...                javap listing and Vineflower source of one class
  * </pre>
  *
  * Each command prints one line of JSON with its result and exits with 1 on a
@@ -61,6 +62,17 @@ public final class Main {
             System.exit(Verify.run(Path.of(args[1]), classpath, decompile));
         }
 
+        if (args.length >= 3 && args.length % 2 == 1 && args[0].equals("show")) {
+            List<Path> libraries = new ArrayList<>();
+            for (int index = 3; index < args.length; index += 2) {
+                if (!args[index].equals("--lib")) {
+                    usage();
+                }
+                libraries.add(Path.of(args[index + 1]));
+            }
+            System.exit(Show.run(Path.of(args[1]), Path.of(args[2]), libraries));
+        }
+
         usage();
     }
 
@@ -69,6 +81,7 @@ public final class Main {
         System.err.println("       sz-deobfuscator check <classes.jar> [--variant <n.jar>]...");
         System.err.println("       sz-deobfuscator transform <in.jar> <out.jar> [--lib <jar>]...");
         System.err.println("       sz-deobfuscator verify <jar> [--classpath <jar>]... [--decompile <n>]");
+        System.err.println("       sz-deobfuscator show <class> <out> [--lib <jar>]...");
         System.exit(2);
     }
 }

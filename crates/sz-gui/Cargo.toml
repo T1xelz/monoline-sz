@@ -19,6 +19,7 @@ serde_json.workspace = true
 sha2.workspace = true
 sz-archive.workspace = true
 sz-jvm.workspace = true
+sz-patch.workspace = true
 sz-process.workspace = true
 
 [lints]

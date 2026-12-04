@@ -1,10 +1,10 @@
 //! `sz deobfuscate`: step 2, from the jars of `sz decode` to clean jars.
 //!
 //! ```text
-//! <in>  = out/decode:       classes.jar, variants/<n>.jar, libs.jar, jdk.jar
-//!                           (no variants/ for classes from the running game)
-//! <out> = out/deobfuscate:  classes.jar, variants/<n>.jar, report.json,
-//!                           logs/ (narumi), work/ (intermediate jars)
+//! <in>  = out/global/static/decode:       classes.jar, variants/<n>.jar, libs.jar, jdk.jar
+//!                                         (no variants/ for classes from the running game)
+//! <out> = out/global/static/deobfuscate:  classes.jar, variants/<n>.jar, report.json,
+//!                                         logs/ (narumi), work/ (intermediate jars)
 //! ```
 //!
 //! The work is done by the Java tool `sz-deobfuscator` (`jvm/deobfuscator`);
@@ -40,11 +40,11 @@ const VARIANTS: usize = 10;
 #[derive(clap::Args)]
 pub struct Arguments {
     /// Output folder of sz decode.
-    #[arg(long, default_value = "out/decode")]
+    #[arg(long, default_value = "out/global/static/decode")]
     pub input: PathBuf,
 
     /// Output folder.
-    #[arg(long, default_value = "out/deobfuscate")]
+    #[arg(long, default_value = "out/global/static/deobfuscate")]
     pub out: PathBuf,
 
     /// Launcher of the Java tool, made by `gradlew installDist` in jvm/.
@@ -465,7 +465,7 @@ fn without_classes_of(base: &Path, variant: &Path, output: &Path) -> Result<()> 
 
 /// Run one command of the tool. Its stdout is one line of JSON, read as `T`;
 /// its stderr goes to `log` when given. Returns whether it exited with 0, and the report.
-fn run_tool<T: DeserializeOwned>(
+pub(crate) fn run_tool<T: DeserializeOwned>(
     tool: &Path,
     arguments: &[OsString],
     log: Option<&Path>,

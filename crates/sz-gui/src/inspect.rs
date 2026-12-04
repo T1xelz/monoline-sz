@@ -4,6 +4,7 @@
 use eframe::egui::{self, RichText};
 
 use crate::session::{Body, ClassView, FieldRow, ObjectView, Request, Session, Shown};
+use crate::tools::{Tools, Where};
 
 /// What the inspector shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -18,6 +19,9 @@ pub enum Place {
 enum Part {
     Members,
     Statics,
+    Bytecode,
+    Java,
+    Patch,
 }
 
 enum View {
@@ -83,20 +87,23 @@ impl Inspector {
         self.view = view.map_or_else(View::Failed, View::Object);
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, session: &Session) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, session: &Session, tools: &mut Tools, place: &Where) {
         let mut go = None;
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(self.at > 0, egui::Button::new("←"))
-                .on_hover_text("назад")
+                .add_enabled(self.at > 0, egui::Button::new("Назад"))
+                .on_hover_text("к тому, что было открыто до этого")
                 .clicked()
             {
                 self.at -= 1;
                 self.reload(session);
             }
             if ui
-                .add_enabled(self.at + 1 < self.history.len(), egui::Button::new("→"))
-                .on_hover_text("вперёд")
+                .add_enabled(
+                    self.at + 1 < self.history.len(),
+                    egui::Button::new("Вперёд"),
+                )
+                .on_hover_text("обратно туда, откуда вернулись")
                 .clicked()
             {
                 self.at += 1;
@@ -122,7 +129,7 @@ impl Inspector {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
             View::Class(view) => {
-                go = class_ui(ui, view, &mut self.part, &mut self.filter);
+                go = class_ui(ui, view, &mut self.part, &mut self.filter, tools, place);
             }
             View::Object(view) => go = object_ui(ui, view),
         }
@@ -137,6 +144,8 @@ fn class_ui(
     view: &ClassView,
     part: &mut Part,
     filter: &mut String,
+    tools: &mut Tools,
+    place: &Where,
 ) -> Option<Place> {
     let mut go = None;
     ui.horizontal_wrapped(|ui| {
@@ -156,6 +165,9 @@ fn class_ui(
     ui.horizontal(|ui| {
         ui.selectable_value(part, Part::Statics, "Статики");
         ui.selectable_value(part, Part::Members, "Члены");
+        ui.selectable_value(part, Part::Bytecode, "Байткод");
+        ui.selectable_value(part, Part::Java, "Java");
+        ui.selectable_value(part, Part::Patch, "Правка");
         if *part == Part::Members {
             ui.separator();
             ui.label("поиск");
@@ -164,10 +176,9 @@ fn class_ui(
     });
     ui.separator();
 
-    egui::ScrollArea::both()
-        .auto_shrink(false)
-        .show(ui, |ui| match part {
-            Part::Statics => {
+    match part {
+        Part::Statics => {
+            egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
                 let statics: Vec<&FieldRow> = view
                     .fields
                     .iter()
@@ -179,9 +190,17 @@ fn class_ui(
                 if let Some(place) = field_grid(ui, "statics", &statics) {
                     go = Some(place);
                 }
-            }
-            Part::Members => members_ui(ui, view, filter),
-        });
+            });
+        }
+        Part::Members => {
+            egui::ScrollArea::both()
+                .auto_shrink(false)
+                .show(ui, |ui| members_ui(ui, view, filter));
+        }
+        Part::Bytecode => tools.bytecode_ui(ui, &view.name, place),
+        Part::Java => tools.java_ui(ui, &view.name, place),
+        Part::Patch => tools.patch_ui(ui, &view.name, place),
+    }
     go
 }
 

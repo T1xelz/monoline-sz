@@ -6,7 +6,8 @@
 //! - `build.rs`: the "Сборка" tab; `builds.rs` reads what is built,
 //!   `jobs.rs` runs the `sz` commands.
 //! - `live.rs`: the "Игра" tab; `session.rs` reads the game on its thread,
-//!   `inspect.rs` shows a class or an object.
+//!   `inspect.rs` shows a class or an object, `tools.rs` its bytecode,
+//!   Java and patches.
 
 // No console window behind the GUI in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -20,6 +21,8 @@ mod jobs;
 mod live;
 mod session;
 mod settings;
+mod tools;
+mod widgets;
 
 use std::path::{Path, PathBuf};
 
@@ -30,6 +33,7 @@ use crate::client::{Client, check_folder, jvm_sha256};
 use crate::game::Watcher;
 use crate::live::LiveTab;
 use crate::settings::Settings;
+use crate::widgets::open_folder;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -133,6 +137,34 @@ impl App {
         self.client_changed();
     }
 
+    /// Choose where the chosen client's results go; the other client keeps its own.
+    fn pick_output(&mut self) {
+        let client = self.settings.client;
+        // The dialog opens in the current folder only when it exists.
+        let _ = std::fs::create_dir_all(self.settings.out(client, &self.root));
+        let Some(folder) = rfd::FileDialog::new()
+            .set_title(format!("Куда сохранять результаты {}", client.label()))
+            .set_directory(self.settings.out(client, &self.root))
+            .pick_folder()
+        else {
+            return;
+        };
+        let other = Client::ALL
+            .into_iter()
+            .find(|&other| other != client && self.settings.out(other, &self.root) == folder);
+        if let Some(other) = other {
+            self.message = Some(format!(
+                "{} — уже папка результатов {}: у клиентов они должны быть разными",
+                folder.display(),
+                other.label()
+            ));
+            return;
+        }
+        self.message = None;
+        self.settings.outputs.insert(client, folder);
+        self.client_changed();
+    }
+
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         // The outputs of a running step belong to the chosen client: keep it.
         let idle = !self.build.busy();
@@ -168,11 +200,32 @@ impl App {
                 Err(error) => ui.weak(format!("jvm.dll: {error}")),
             };
             ui.separator();
-            let out = self.settings.client.out(&self.root);
-            ui.label(format!(r"результаты: out\{}", self.settings.client.key()))
-                .on_hover_text(out.display().to_string());
-            ui.separator();
             self.game_status(ui);
+        });
+
+        ui.horizontal(|ui| {
+            let client = self.settings.client;
+            ui.label("Результаты");
+            ui.monospace(self.settings.out(client, &self.root).display().to_string());
+            if ui
+                .add_enabled(idle, egui::Button::new("Изменить…"))
+                .on_hover_text("куда сохранять классы, маппинги, выгрузки и правки этого клиента")
+                .clicked()
+            {
+                self.pick_output();
+            }
+            if ui.button("Открыть").clicked() {
+                open_folder(&self.settings.out(client, &self.root));
+            }
+            if self.settings.outputs.contains_key(&client)
+                && ui
+                    .add_enabled(idle, egui::Button::new("По умолчанию"))
+                    .on_hover_text(client.out(&self.root).display().to_string())
+                    .clicked()
+            {
+                self.settings.outputs.remove(&client);
+                self.client_changed();
+            }
         });
 
         if let Some(message) = &self.message {
@@ -225,6 +278,7 @@ fn context<'a>(root: &'a Path, settings: &'a Settings, watcher: &Watcher) -> bui
         client,
         root,
         folder: settings.folders.get(&client).map(PathBuf::as_path),
+        out: settings.out(client, root),
         pid: watcher
             .running()
             .filter(|running| running.client == Some(client))

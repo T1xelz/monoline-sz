@@ -116,7 +116,7 @@ fn indexes_are_remapped_and_missing_ones_refused() {
 #[ignore = "needs a decoded classes.jar"]
 fn every_method_of_the_client_encodes() {
     let path = std::env::var_os("SZ_ENCODE_JAR").map_or_else(
-        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/decode/classes.jar"),
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/global/static/decode/classes.jar"),
         PathBuf::from,
     );
     let mut jar = zip::ZipArchive::new(File::open(&path).expect("the jar")).expect("a zip");

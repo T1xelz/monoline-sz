@@ -1,8 +1,9 @@
-//! What the window remembers: the chosen client and the folder of each client.
+//! What the window remembers: the chosen client, the folder of each client
+//! and where its results go.
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -13,9 +14,19 @@ use crate::client::Client;
 pub struct Settings {
     pub client: Client,
     pub folders: BTreeMap<Client, PathBuf>,
+    /// Results folders chosen by hand; the others are `out/<client>`.
+    pub outputs: BTreeMap<Client, PathBuf>,
 }
 
 impl Settings {
+    /// Where the results of `client` go.
+    pub fn out(&self, client: Client, root: &Path) -> PathBuf {
+        self.outputs
+            .get(&client)
+            .cloned()
+            .unwrap_or_else(|| client.out(root))
+    }
+
     /// The saved settings; defaults when there are none or they cannot be read.
     pub fn load() -> Self {
         path()
@@ -60,6 +71,21 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Settings>("{}").unwrap(),
             Settings::default()
+        );
+    }
+
+    #[test]
+    fn a_chosen_results_folder_replaces_the_default() {
+        let mut settings = Settings::default();
+        let root = Path::new("repo");
+        assert_eq!(settings.out(Client::Ru, root), Path::new("repo/out/ru"));
+        settings
+            .outputs
+            .insert(Client::Ru, PathBuf::from(r"D:\results\ru"));
+        assert_eq!(settings.out(Client::Ru, root), Path::new(r"D:\results\ru"));
+        assert_eq!(
+            settings.out(Client::Global, root),
+            Path::new("repo/out/global")
         );
     }
 }

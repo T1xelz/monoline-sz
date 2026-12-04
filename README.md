@@ -21,12 +21,14 @@ cargo run --release -p sz-cli -- build --game "C:\Program Files (x86)\Steam\stea
 ```
 
 Первая команда собирает Java-часть (один раз), вторая — расшифровывает и
-деобфусцирует классы: результат в `out/deobfuscate`. Игра для этого не нужна.
+деобфусцирует классы: результат в `out/global/static/deobfuscate`. Игра для этого не нужна.
+Пути по умолчанию — для global; для RU передайте `--out` в `out/ru/...`
+(окно `sz-gui` делает это само).
 Как это устроено: [расшифровка](docs/archive-decoder.md),
 [деобфускация](docs/deobfuscation.md).
 
 С запущенной игрой `build --runtime` берёт классы из её памяти — в том
-варианте, который игра загрузила; результат в `out/runtime/deobfuscate`
+варианте, который игра загрузила; результат в `out/global/runtime/deobfuscate`
 ([живая игра](docs/live.md)).
 
 ## Найти классы игры
@@ -35,9 +37,9 @@ cargo run --release -p sz-cli -- build --game "C:\Program Files (x86)\Steam\stea
 cargo run --release -p sz-cli -- remap
 ```
 
-По классам из `out/deobfuscate` находит классы, методы и поля игры
+По классам из `out/global/static/deobfuscate` находит классы, методы и поля игры
 (`Minecraft`, `Entity`, `World`…) по поведению и пишет маппинги в
-`out/remap`: [docs/remapper.md](docs/remapper.md).
+`out/global/mappings`: [docs/remapper.md](docs/remapper.md).
 
 ## Читать запущенную игру
 

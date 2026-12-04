@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! <out>/<class>.after.jar   the class as it will be after the patch, as checked
-//! out/patches/*.json        backups, one for each applied patch
+//! out/global/runtime/patches/*.json        backups, one for each applied patch
 //! ```
 
 use std::fs;
@@ -42,11 +42,11 @@ pub struct Arguments {
     descriptor: Option<String>,
 
     /// Output folder of sz decode: the client's classes, for the verifier.
-    #[arg(long, default_value = "out/decode")]
+    #[arg(long, default_value = "out/global/static/decode")]
     decoded: PathBuf,
 
     /// Where the class after the patch is written.
-    #[arg(long, default_value = "out/patch")]
+    #[arg(long, default_value = "out/global/runtime/patch")]
     out: PathBuf,
 
     /// Launcher of the Java tool, made by `gradlew installDist` in jvm/.
@@ -57,7 +57,7 @@ pub struct Arguments {
     #[arg(long)]
     apply: bool,
 
-    /// Where the backup is saved; it must not exist. Default: out/patches/<time>-<pid>-<class>.json.
+    /// Where the backup is saved; it must not exist. Default: out/global/runtime/patches/<time>-<pid>-<class>.json.
     #[arg(long, requires = "apply")]
     backup: Option<PathBuf>,
 }
@@ -122,7 +122,7 @@ pub fn run(arguments: &Arguments) -> Result<()> {
             .map_or(0, |time| time.as_secs());
         let class = plan.class.rsplit('/').next().unwrap_or(&plan.class);
         PathBuf::from(format!(
-            "out/patches/{time}-{}-{class}.json",
+            "out/global/runtime/patches/{time}-{}-{class}.json",
             backup.identity.pid
         ))
     });

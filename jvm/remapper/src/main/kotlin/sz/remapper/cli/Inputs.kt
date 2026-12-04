@@ -42,7 +42,7 @@ class Inputs {
         get() = variants ?: deobfuscatedDir?.resolve("variants")
 
     companion object {
-        const val DEFAULT_DEOBFUSCATED = "out/deobfuscate"
+        const val DEFAULT_DEOBFUSCATED = "out/global/static/deobfuscate"
     }
 
     fun load(): Pair<ClassPool, ClassIndex> {

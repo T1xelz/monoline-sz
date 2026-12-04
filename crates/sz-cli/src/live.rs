@@ -10,7 +10,7 @@ use sz_jvm::{Jvm, Layout, Object, Origin, Value};
 use sz_patch::Identity;
 use sz_process::{LiveModule, Process};
 
-use crate::patch;
+use crate::{patch, show};
 
 /// Failed classes listed by `sz live dump`; the rest are only counted.
 const FAILURES_SHOWN: usize = 20;
@@ -80,6 +80,9 @@ pub enum Command {
         #[arg(long, conflicts_with = "classes")]
         all: bool,
     },
+
+    /// One class to read: its javap listing and Java source.
+    Show(show::Arguments),
 
     /// New bodies for methods of a loaded class, from an edited class file.
     Patch(patch::Arguments),
@@ -199,6 +202,7 @@ pub fn run(command: &Command) -> Result<()> {
                 }
             }
         }
+        Command::Show(arguments) => show::run(arguments),
         Command::Patch(arguments) => patch::run(arguments),
         Command::Restore(arguments) => patch::restore(arguments),
     }

@@ -8,9 +8,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 
-use crate::client::{Client, jvm_sha256};
+use crate::client::jvm_sha256;
 
-/// Output folders of one client, under `out/<client>`.
+/// Output folders of one client, under its results folder: `static/` for
+/// what is made from the client's files, `runtime/` for what is made from
+/// the running game, `mappings/` from either.
 pub struct Paths {
     pub decode: PathBuf,
     pub deobfuscate: PathBuf,
@@ -19,17 +21,16 @@ pub struct Paths {
 }
 
 impl Paths {
-    pub fn of(client: Client, root: &Path) -> Self {
-        let out = client.out(root);
+    pub fn of(out: &Path) -> Self {
         Self {
-            decode: out.join("decode"),
-            deobfuscate: out.join("deobfuscate"),
+            decode: out.join("static").join("decode"),
+            deobfuscate: out.join("static").join("deobfuscate"),
             runtime: out.join("runtime"),
-            remap: out.join("remap"),
+            remap: out.join("mappings"),
         }
     }
 
-    /// The classes a remap reads: `deobfuscate/`, or `runtime/deobfuscate/`.
+    /// The classes a remap reads: `static/deobfuscate/`, or `runtime/deobfuscate/`.
     pub fn classes(&self, source: Source) -> PathBuf {
         match source {
             Source::Static => self.deobfuscate.clone(),
@@ -111,20 +112,20 @@ struct Input {
 fn stale(decode: &Path, folder: &Path) -> Option<String> {
     let report = decode.join("report.json");
     let Ok(text) = fs::read_to_string(&report) else {
-        return Some("нет отчёта sz decode".to_owned());
+        return Some("нет отчёта сборки".to_owned());
     };
     let Ok(report) = serde_json::from_str::<DecodeReport>(&text) else {
-        return Some("отчёт sz decode не читается".to_owned());
+        return Some("отчёт сборки не читается".to_owned());
     };
     if report.inputs.is_empty() {
-        return Some("отчёт без отпечатка клиента: собрана до него".to_owned());
+        return Some("собраны старой версией программы".to_owned());
     }
     if jvm_sha256(folder).ok().as_ref() != Some(&report.jvm_sha256) {
-        return Some("другой jvm.dll: клиент обновился".to_owned());
+        return Some("игра обновилась (другой jvm.dll)".to_owned());
     }
     for (name, input) in &report.inputs {
         if input_of(&folder.join(name)).as_ref() != Some(input) {
-            return Some(format!("{name} изменился: клиент обновился"));
+            return Some(format!("игра обновилась ({name} изменился)"));
         }
     }
     None
@@ -212,6 +213,17 @@ pub fn ago(time: SystemTime) -> String {
     }
 }
 
+/// `n` with the word in its Russian form: `[1 класс, 2 класса, 5 классов]`.
+pub fn count(n: usize, forms: [&str; 3]) -> String {
+    let form = match (n % 10, n % 100) {
+        (_, 11..=14) => forms[2],
+        (1, _) => forms[0],
+        (2..=4, _) => forms[1],
+        _ => forms[2],
+    };
+    format!("{n} {form}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,7 +266,7 @@ mod tests {
     fn a_changed_archive_or_jvm_makes_the_build_stale() {
         let (folder, decode) = client_and_report("archive");
         fs::write(folder.join("libs.jar"), "a longer libs.jar").unwrap();
-        assert!(stale(&decode, &folder).is_some_and(|reason| reason.starts_with("libs.jar")));
+        assert!(stale(&decode, &folder).is_some_and(|reason| reason.contains("libs.jar")));
 
         let (folder, decode) = client_and_report("jvm");
         fs::write(folder.join("win64/java/bin/server/jvm.dll"), b"another").unwrap();
@@ -266,5 +278,15 @@ mod tests {
         let (folder, decode) = client_and_report("old");
         fs::write(decode.join("report.json"), r#"{"jvm_sha256": "x"}"#).unwrap();
         assert!(stale(&decode, &folder).is_some());
+    }
+
+    #[test]
+    fn counts_take_the_russian_form() {
+        let forms = ["поле", "поля", "полей"];
+        assert_eq!(count(71, forms), "71 поле");
+        assert_eq!(count(65, forms), "65 полей");
+        assert_eq!(count(3, forms), "3 поля");
+        assert_eq!(count(12, forms), "12 полей");
+        assert_eq!(count(111, forms), "111 полей");
     }
 }

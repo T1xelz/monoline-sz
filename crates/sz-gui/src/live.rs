@@ -2,14 +2,18 @@
 //! and dumped on the left, [`Inspector`] shows one on the right. Reading
 //! happens on the [`Session`] thread.
 
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use eframe::egui;
 use sz_jvm::LoadedClass;
 
 use crate::build::Context;
+use crate::builds::Paths;
 use crate::inspect::{Inspector, Place};
 use crate::session::{Reply, Request, Session};
+use crate::tools::{Tools, Where};
+use crate::widgets::folder_row;
 
 /// Rows of the class list.
 const ROW: f32 = 18.0;
@@ -35,9 +39,12 @@ struct Ready {
     /// Indexes into `classes` of the names that match `query`.
     found: Vec<usize>,
     inspector: Inspector,
+    tools: Tools,
     /// Last dump: running (done, total) or its outcome.
     dumping: Option<(usize, usize)>,
     dumped: Option<String>,
+    /// The folder of the last jar written; the dialog opens there next time.
+    dumped_to: Option<PathBuf>,
 }
 
 pub struct LiveTab {
@@ -51,7 +58,7 @@ impl LiveTab {
 
     pub fn ui(&mut self, ui: &mut egui::Ui, context: &Context) {
         self.follow(ui.ctx(), context);
-        self.receive();
+        self.receive(context);
         match &mut self.state {
             State::Off => {
                 ui.weak(format!(
@@ -71,7 +78,7 @@ impl LiveTab {
                     format!("игра не читается: {error}"),
                 );
             }
-            State::Ready(ready) => ready.ui(ui),
+            State::Ready(ready) => ready.ui(ui, context),
         }
     }
 
@@ -93,7 +100,7 @@ impl LiveTab {
         }
     }
 
-    fn receive(&mut self) {
+    fn receive(&mut self, context: &Context) {
         let replies = match &self.state {
             State::Opening(session) => session.replies(),
             State::Ready(ready) => ready.session.replies(),
@@ -106,7 +113,7 @@ impl LiveTab {
                     else {
                         continue;
                     };
-                    self.state = State::Ready(Box::new(Ready::new(session, classes)));
+                    self.state = State::Ready(Box::new(Ready::new(session, classes, context)));
                 }
                 Reply::Failed(error) => {
                     let pid = context_pid(&self.state);
@@ -123,7 +130,7 @@ impl LiveTab {
 }
 
 impl Ready {
-    fn new(session: Session, classes: Vec<LoadedClass>) -> Self {
+    fn new(session: Session, classes: Vec<LoadedClass>, context: &Context) -> Self {
         let keys = classes.iter().map(|class| key(&class.name)).collect();
         let mut ready = Self {
             session,
@@ -132,8 +139,10 @@ impl Ready {
             query: String::new(),
             found: Vec::new(),
             inspector: Inspector::new(),
+            tools: Tools::new(context.root),
             dumping: None,
             dumped: None,
+            dumped_to: None,
         };
         ready.search();
         ready
@@ -171,15 +180,27 @@ impl Ready {
             .collect();
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui) {
+    fn ui(&mut self, ui: &mut egui::Ui, context: &Context) {
+        let paths = Paths::of(&context.out);
+        let place = Where {
+            pid: self.session.pid,
+            out: &paths.runtime,
+            decoded: &paths.decode,
+        };
+        if self.tools.poll(ui.ctx(), &place) {
+            self.inspector.reload(&self.session);
+        }
         egui::Panel::left("classes")
             .resizable(true)
             .default_size(340.0)
-            .show(ui, |ui| self.class_list(ui));
-        egui::CentralPanel::default().show(ui, |ui| self.inspector.ui(ui, &self.session));
+            .show(ui, |ui| self.class_list(ui, &paths.runtime.join("dumps")));
+        egui::CentralPanel::default().show(ui, |ui| {
+            self.inspector
+                .ui(ui, &self.session, &mut self.tools, &place);
+        });
     }
 
-    fn class_list(&mut self, ui: &mut egui::Ui) {
+    fn class_list(&mut self, ui: &mut egui::Ui, dumps: &Path) {
         ui.horizontal(|ui| {
             ui.label("поиск");
             if ui.text_edit_singleline(&mut self.query).changed() {
@@ -192,7 +213,7 @@ impl Ready {
             self.classes.len()
         ));
 
-        self.dump_ui(ui);
+        self.dump_ui(ui, dumps);
         ui.separator();
 
         let selected = self.inspector.current();
@@ -219,7 +240,8 @@ impl Ready {
         }
     }
 
-    fn dump_ui(&mut self, ui: &mut egui::Ui) {
+    /// Dump classes into a jar; the dialog opens in `dumps` of the client's results.
+    fn dump_ui(&mut self, ui: &mut egui::Ui, dumps: &Path) {
         let idle = self.dumping.is_none();
         let selected = match self.inspector.current() {
             Some(Place::Class(klass)) => self
@@ -267,10 +289,13 @@ impl Ready {
         } else if let Some(outcome) = &self.dumped {
             ui.weak(outcome);
         }
+        folder_row(ui, self.dumped_to.as_deref().unwrap_or(dumps));
 
+        let folder = self.dumped_to.clone().unwrap_or_else(|| dumps.to_owned());
         if let Some(names) = names
-            && let Some(output) = save_dialog(selected.as_deref(), names.len())
+            && let Some(output) = save_dialog(&folder, selected.as_deref(), names.len())
         {
+            self.dumped_to = output.parent().map(Path::to_path_buf);
             let names = names
                 .into_iter()
                 .filter(|name| !name.starts_with('['))
@@ -293,8 +318,9 @@ fn context_pid(state: &State) -> u32 {
     }
 }
 
-/// Where to write the jar; the name of the one class when there is one.
-fn save_dialog(selected: Option<&str>, count: usize) -> Option<PathBuf> {
+/// Where to write the jar, starting in `folder`; named after the one class when there is one.
+fn save_dialog(folder: &Path, selected: Option<&str>, count: usize) -> Option<PathBuf> {
+    let _ = fs::create_dir_all(folder);
     let name = match (count, selected) {
         (1, Some(name)) => name.rsplit(['/', '.']).next().unwrap_or(name).to_owned(),
         _ => "classes".to_owned(),
@@ -302,6 +328,7 @@ fn save_dialog(selected: Option<&str>, count: usize) -> Option<PathBuf> {
     rfd::FileDialog::new()
         .set_title("Выгрузить классы")
         .add_filter("jar", &["jar"])
+        .set_directory(folder)
         .set_file_name(format!("{name}.jar"))
         .save_file()
 }

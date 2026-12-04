@@ -1,9 +1,9 @@
 //! `sz build --runtime`: the game's classes from the running game instead of the archive.
 //!
 //! ```text
-//! <out> = out/runtime/input:  classes.jar   loaded game classes and the client's resources
-//!                             libs.jar, jdk.jar  from sz decode
-//!                             report.json
+//! <out> = out/global/runtime/input:  classes.jar        loaded game classes and the client's resources
+//!                                    libs.jar, jdk.jar  from sz decode
+//!                                    report.json
 //! ```
 //!
 //! The game loads one variant of each class family, so there are no variant

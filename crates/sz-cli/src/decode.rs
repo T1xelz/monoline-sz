@@ -38,7 +38,7 @@ pub struct Arguments {
     pub game: PathBuf,
 
     /// Output folder.
-    #[arg(long, default_value = "out/decode")]
+    #[arg(long, default_value = "out/global/static/decode")]
     pub out: PathBuf,
 
     /// Project data folder with jvm-tables.json and formats/.

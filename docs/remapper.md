@@ -12,8 +12,8 @@ cd jvm; .\gradlew installDist; cd ..
 cargo run --release -p sz-cli -- remap
 ```
 
-Вход — `out/deobfuscate` (`classes.jar`, `variants/<n>.jar`), выход —
-`out/remap`:
+Вход — `out/global/static/deobfuscate` (`classes.jar`, `variants/<n>.jar`), выход —
+`out/global/mappings`:
 
 | Файл | Что там |
 |---|---|
@@ -29,8 +29,8 @@ cargo run --release -p sz-cli -- remap
 
 | `sz remap` | Что это |
 |---|---|
-| `--deobfuscated <dir>` | выход `sz deobfuscate`, по умолчанию `out/deobfuscate` |
-| `--out <dir>` | по умолчанию `out/remap` |
+| `--deobfuscated <dir>` | выход `sz deobfuscate`, по умолчанию `out/global/static/deobfuscate` |
+| `--out <dir>` | по умолчанию `out/global/mappings` |
 | `--live <class>[=<вариант>]` | ещё проверить определение варианта на классе из `sz live dump`; можно несколько |
 | `--tool <bat>` | лаунчер (`SZ_REMAPPER`), по умолчанию из `jvm/remapper/build/install` |
 
@@ -69,7 +69,7 @@ cargo run --release -p sz-cli -- remap
 |---|---|
 | отдельный Gradle-проект, JDK 23 | подпроект `jvm/remapper`, JDK 25, общий каталог версий `jvm/gradle/libs.versions.toml` |
 | пакет `remapper` | `sz.remapper`; полные имена классов в коде заменены импортами |
-| вход `class-repairing/out/final.jar`, `variants/<n>/final.jar` | `out/deobfuscate/classes.jar`, `variants/<n>.jar` (`--deobfuscated`); папки `variants/<n>/*.class` по-прежнему читаются |
+| вход `class-repairing/out/final.jar`, `variants/<n>/final.jar` | `out/global/static/deobfuscate/classes.jar`, `variants/<n>.jar` (`--deobfuscated`); папки `variants/<n>/*.class` по-прежнему читаются |
 | запуск `remapper map --out …` из `SZ/remapper` | `sz remap` из корня репозитория |
 
 ASM у remapper'а свой (9.11.1), новее, чем у narumi в `deobfuscator`: он

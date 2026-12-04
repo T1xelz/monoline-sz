@@ -3167,6 +3167,7 @@ dependencies = [
  "sha2",
  "sz-archive",
  "sz-jvm",
+ "sz-patch",
  "sz-process",
 ]
 

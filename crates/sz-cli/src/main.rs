@@ -9,6 +9,7 @@ mod live;
 mod patch;
 mod remap;
 mod runtime;
+mod show;
 mod tables;
 
 use std::fs;
@@ -58,7 +59,7 @@ struct Build {
     decode: decode::Arguments,
 
     /// Output folder of step 2.
-    #[arg(long, default_value = "out/deobfuscate")]
+    #[arg(long, default_value = "out/global/static/deobfuscate")]
     deobfuscate_out: PathBuf,
 
     /// Launcher of the Java tool, made by `gradlew installDist` in jvm/.
@@ -71,7 +72,7 @@ struct Build {
     runtime: bool,
 
     /// Output folder of --runtime: input/ for step 2, deobfuscate/ from it.
-    #[arg(long, default_value = "out/runtime")]
+    #[arg(long, default_value = "out/global/runtime")]
     runtime_out: PathBuf,
 
     /// Id of the game process for --runtime, when several are running.
