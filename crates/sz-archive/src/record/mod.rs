@@ -180,7 +180,7 @@ fn class_layout(
 // ---------------------------------------------------------------- fields and methods
 
 /// Access flags a field may have (JVM spec, table 4.5-A).
-const FIELD_FLAGS: u16 = 0x50df;
+pub(crate) const FIELD_FLAGS: u16 = 0x50df;
 
 fn fields(stream: &mut Stream, pool: &Pool, format: &Format) -> Result<Vec<u8>> {
     let fields = &format.fields;

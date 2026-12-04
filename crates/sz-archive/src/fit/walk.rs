@@ -9,11 +9,11 @@
 
 use std::collections::BTreeSet;
 
-use crate::record::Pool;
 use crate::record::pool::{
     CLASS, DOUBLE, Entry, FIELD, FLOAT, INTEGER, INTERFACE_METHOD, LONG, METHOD, NAME_AND_TYPE,
     STRING, UTF8,
 };
+use crate::record::{FIELD_FLAGS, Pool};
 use crate::{Error, Result};
 
 /// The header of the record: raw words and the plain values.
@@ -74,9 +74,11 @@ pub struct ClassHeader {
 /// Field count and the unambiguous header pairing for a one-field class.
 #[derive(Clone, Debug)]
 pub struct FieldEvidence {
+    /// Offset of the field count in the record.
+    pub start: usize,
     pub count: (u16, u16),
-    /// Attribute count, descriptor index and name index, in that order.
-    pub single: Option<[(u16, u16); 3]>,
+    /// Attribute count, descriptor index, name index and masked access flags.
+    pub single: Option<[(u16, u16); 4]>,
     pub attribute: Option<FieldAttribute>,
 }
 
@@ -218,9 +220,12 @@ pub fn walk(scalars: &[u8], class: &[u8]) -> Result<Walk> {
         };
     }
 
-    let class = class_header(&scalars[cursor..], &class[8 + plain_pool_size..])?;
+    let mut class = class_header(&scalars[cursor..], &class[8 + plain_pool_size..])?;
+    if let Some(fields) = &mut class.fields {
+        fields.start += cursor;
+    }
     if let Some(fields) = &class.fields {
-        if let Some([_, (_, descriptor), (_, name)]) = fields.single {
+        if let Some([_, (_, descriptor), (_, name), _]) = fields.single {
             plain.check(descriptor, UTF8)?;
             plain.check(name, UTF8)?;
         }
@@ -265,11 +270,15 @@ fn class_header(raw: &[u8], plain: &[u8]) -> Result<ClassHeader> {
                 Ok((word(raw, offset)?, word(plain, offset)?))
             })
             .collect::<Result<_>>()?,
-        fields: field_evidence(raw.get(fields_offset..), plain.get(fields_offset..)),
+        fields: field_evidence(
+            fields_offset,
+            raw.get(fields_offset..),
+            plain.get(fields_offset..),
+        ),
     })
 }
 
-fn field_evidence(raw: Option<&[u8]>, plain: Option<&[u8]>) -> Option<FieldEvidence> {
+fn field_evidence(start: usize, raw: Option<&[u8]>, plain: Option<&[u8]>) -> Option<FieldEvidence> {
     let raw = raw?;
     let plain = plain?;
     let word = |bytes: &[u8], offset| {
@@ -284,6 +293,7 @@ fn field_evidence(raw: Option<&[u8]>, plain: Option<&[u8]>) -> Option<FieldEvide
             (word(raw, 2)?, word(plain, 8)?),
             (word(raw, 4)?, word(plain, 6)?),
             (word(raw, 6)?, word(plain, 4)?),
+            (word(raw, 8)?, word(plain, 2)? & FIELD_FLAGS),
         ])
     } else {
         None
@@ -294,6 +304,7 @@ fn field_evidence(raw: Option<&[u8]>, plain: Option<&[u8]>) -> Option<FieldEvide
         None
     };
     Some(FieldEvidence {
+        start,
         count,
         single,
         attribute,
@@ -353,21 +364,22 @@ mod tests {
     fn field_evidence_pairs_words_only_for_one_field() {
         let raw = [0x12, 0x34, 0x23, 0x45, 0x34, 0x56, 0x45, 0x67, 0, 0];
         let mut plain = [0, 1, 0, 1, 0, 2, 0, 3, 0, 4];
-        let evidence = field_evidence(Some(&raw), Some(&plain)).unwrap();
+        let evidence = field_evidence(20, Some(&raw), Some(&plain)).unwrap();
+        assert_eq!(evidence.start, 20);
         assert_eq!(evidence.count, (0x1234, 1));
         assert_eq!(
             evidence.single,
-            Some([(0x2345, 4), (0x3456, 3), (0x4567, 2)])
+            Some([(0x2345, 4), (0x3456, 3), (0x4567, 2), (0, 1)])
         );
         assert!(
-            field_evidence(Some(&raw[..6]), Some(&plain))
+            field_evidence(20, Some(&raw[..6]), Some(&plain))
                 .unwrap()
                 .single
                 .is_none()
         );
         plain[1] = 2;
         assert!(
-            field_evidence(Some(&raw), Some(&plain))
+            field_evidence(20, Some(&raw), Some(&plain))
                 .unwrap()
                 .single
                 .is_none()

@@ -9,9 +9,9 @@ use std::fmt::Write;
 
 use super::chain::Chain;
 use super::pool::{Fitted, FittedPool, Mask, TAG_NAMES, before_fixups};
-use crate::record::Format;
 use crate::record::format::Mask as SavedMask;
 use crate::record::formula::Formula;
+use crate::record::{FIELD_FLAGS, Format};
 use crate::tables::{ParserKey, Tables};
 
 /// Words a 32-bit formula is compared on.
@@ -131,6 +131,31 @@ pub fn compare(fitted: &FittedPool, format: &Format, tables: &Tables) -> Report 
     let made: HashSet<u64> = (0..=u16::MAX)
         .map(|length| u64::from(before_fixups(length)))
         .collect();
+    report.push(formula_line_masked(
+        "fields.access",
+        fields.map(|fields| &fields.access),
+        Some(&format.fields.access),
+        16,
+        &|_| true,
+        u64::from(FIELD_FLAGS),
+    ));
+    let known = format.fields.swap;
+    let found = fields.and_then(|fields| fields.swap.as_ref());
+    let expected = known
+        .offset
+        .checked_add(known.left.min(known.right))
+        .zip(known.offset.checked_add(known.left.max(known.right)));
+    report.push((
+        "fields.swap".into(),
+        found.is_some_and(|swap| {
+            Some((swap.left, swap.right)) == expected && swap.width == known.width
+        }),
+        format!(
+            "{found:?}, saved effective offsets {expected:x?}, width {}, {} observations",
+            known.width,
+            fields.map_or(0, |fields| fields.swap_observations)
+        ),
+    ));
     report.push(formula_line(
         "pool.utf8_length",
         fitted.utf8_length.as_ref(),
@@ -299,6 +324,17 @@ fn formula_line(
     width: u32,
     possible: &dyn Fn(u64) -> bool,
 ) -> (String, bool, String) {
+    formula_line_masked(place, fitted, saved, width, possible, u64::MAX)
+}
+
+fn formula_line_masked(
+    place: &str,
+    fitted: Option<&Fitted>,
+    saved: Option<&Formula>,
+    width: u32,
+    possible: &dyn Fn(u64) -> bool,
+    output_mask: u64,
+) -> (String, bool, String) {
     let Some(fitted) = fitted else {
         return (place.to_owned(), false, "not seen".into());
     };
@@ -316,7 +352,7 @@ fn formula_line(
             format!("{chain}: not in the saved format"),
         );
     };
-    let (within, all) = differing(chain, saved, width, fitted.largest, possible);
+    let (within, all) = differing(chain, saved, width, fitted.largest, possible, output_mask);
     let mut note = format!(
         "{chain} ({} pairs, values up to {:#x})",
         fitted.pairs, fitted.largest
@@ -340,6 +376,7 @@ fn differing(
     width: u32,
     largest: u64,
     possible: &dyn Fn(u64) -> bool,
+    output_mask: u64,
 ) -> (u64, u64) {
     let words: Vec<u64> = if width == 16 {
         (0..=u64::from(u16::MAX)).collect()
@@ -365,7 +402,8 @@ fn differing(
         } else {
             u64::from(saved.apply32(u32::try_from(word).unwrap_or_default()))
         };
-        if chain.apply(word) != expected {
+        let expected = expected & output_mask;
+        if chain.apply(word) & output_mask != expected {
             all += 1;
             if expected <= largest && possible(expected) {
                 within += 1;
@@ -422,7 +460,7 @@ fn saved_tag(format: &Format, name: &str) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fitted, Formula, formula_line};
+    use super::{Fitted, Formula, formula_line, formula_line_masked};
     use crate::fit::chain::solve;
 
     #[test]
@@ -449,5 +487,28 @@ mod tests {
             largest: 2,
         };
         assert!(!formula_line("test", Some(&fitted), Some(&saved), 32, &|_| true).1);
+    }
+
+    #[test]
+    fn access_comparison_checks_only_retained_bits() {
+        let fitted = Fitted {
+            chain: solve(&[(1, 1), (2, 2)], 16),
+            pairs: 2,
+            missed: 0,
+            largest: 2,
+        };
+        let compare = |formula| {
+            formula_line_masked(
+                "flags",
+                Some(&fitted),
+                Some(&Formula::parse(formula).unwrap()),
+                16,
+                &|_| true,
+                0x50df,
+            )
+            .1
+        };
+        assert!(compare("xor 0x100"));
+        assert!(!compare("xor 0x1"));
     }
 }

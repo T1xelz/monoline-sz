@@ -3,9 +3,10 @@
 
 use std::collections::BTreeMap;
 
-use super::chain::{Chain, solve_most};
+use super::chain::{Chain, solve_most_masked};
 use super::events::{Change, Kind};
 use super::walk::{Payload, Walk};
+use crate::record::FIELD_FLAGS;
 use crate::record::pool::{CLASS, DOUBLE, FLOAT, INTEGER, LONG, STRING, UTF8};
 
 /// What the cursor is past an entry's start when the parser changes the stream:
@@ -60,6 +61,9 @@ pub struct FittedFields {
     pub attributes: Fitted,
     pub descriptor: Fitted,
     pub name: Fitted,
+    pub access: Fitted,
+    pub swap: Option<Swap>,
+    pub swap_observations: usize,
     pub attribute_name: Fitted,
     pub attribute_length: Fitted,
 }
@@ -199,7 +203,7 @@ pub fn fit(records: &[(Walk, Vec<Change>)]) -> FittedPool {
     fitted.class_interface = Some(interfaces);
     fit_class_constants(records, &mut fitted);
     if fitted.interface_base.is_some() {
-        fitted.fields = Some(fit_fields(records));
+        fitted.fields = Some(fit_fields(records, &mut fitted.problems));
     } else {
         fitted
             .problems
@@ -236,13 +240,16 @@ fn fit_class_constants(records: &[(Walk, Vec<Change>)], fitted: &mut FittedPool)
     fitted.interface_base = constant("interface_word", |walk| walk.class.interface_base);
 }
 
-fn fit_fields(records: &[(Walk, Vec<Change>)]) -> FittedFields {
+fn fit_fields(records: &[(Walk, Vec<Change>)], problems: &mut Vec<String>) -> FittedFields {
     let mut counts = Vec::new();
-    let mut headers: [Vec<_>; 3] = Default::default();
+    let mut headers: [Vec<_>; 4] = Default::default();
     let mut attribute_names = Vec::new();
     let mut attribute_lengths = Vec::new();
+    let mut swap = None;
+    let mut swap_conflict = false;
+    let mut swap_observations = 0;
     let widen = |(raw, plain)| (u64::from(raw), u64::from(plain));
-    for (walk, _) in records {
+    for (walk, changes) in records {
         let Some(fields) = &walk.class.fields else {
             continue;
         };
@@ -251,21 +258,50 @@ fn fit_fields(records: &[(Walk, Vec<Change>)]) -> FittedFields {
             for (pairs, word) in headers.iter_mut().zip(single) {
                 pairs.push(widen(word));
             }
+            // Count (2 bytes), then the first three header words (6 bytes).
+            for evidence in field_swaps(changes, fields.start + 8) {
+                swap_observations += 1;
+                swap_conflict |= swap.get_or_insert_with(|| evidence.clone()) != &evidence;
+            }
         }
         if let Some(attribute) = &fields.attribute {
             attribute_names.push(widen(attribute.name));
             attribute_lengths.push((u64::from(attribute.length.0), u64::from(attribute.length.1)));
         }
     }
-    let [attributes, descriptor, name] = headers.map(|pairs| fit_one(&pairs, 16));
+    let [attributes, descriptor, name, access] = headers;
+    if swap_conflict {
+        problems.push("field swaps disagree between observations".into());
+        swap = None;
+    }
     FittedFields {
         count: fit_one(&counts, 16),
-        attributes,
-        descriptor,
-        name,
+        attributes: fit_one(&attributes, 16),
+        descriptor: fit_one(&descriptor, 16),
+        name: fit_one(&name, 16),
+        access: fit_one_masked(&access, 16, u64::from(FIELD_FLAGS)),
+        swap,
+        swap_observations,
         attribute_name: fit_one(&attribute_names, 16),
         attribute_length: fit_one(&attribute_lengths, 32),
     }
+}
+
+fn field_swaps(changes: &[Change], anchor: usize) -> impl Iterator<Item = Swap> + '_ {
+    changes.iter().filter_map(move |change| {
+        // The last scalar byte reads two bytes ahead of itself.
+        if change.cursor != anchor + 1 {
+            return None;
+        }
+        let Kind::Swap { left, right, width } = change.kind else {
+            return None;
+        };
+        Some(Swap {
+            left: left.min(right).checked_sub(anchor)?,
+            right: left.max(right).checked_sub(anchor)?,
+            width,
+        })
+    })
 }
 
 /// The length before the parser's fixups: the inverse of `record::pool::utf8_length`.
@@ -279,10 +315,14 @@ pub(crate) fn before_fixups(length: u16) -> u16 {
 }
 
 fn fit_one(pairs: &[(u64, u64)], width: u32) -> Fitted {
+    fit_one_masked(pairs, width, (1 << width) - 1)
+}
+
+fn fit_one_masked(pairs: &[(u64, u64)], width: u32, output_mask: u64) -> Fitted {
     let solved = if pairs.is_empty() {
         None
     } else {
-        solve_most(pairs, width)
+        solve_most_masked(pairs, width, output_mask)
     };
     let missed = solved.as_ref().map_or(0, |(_, missed)| *missed);
     Fitted {
@@ -470,3 +510,38 @@ pub const TAG_NAMES: [(&str, u8); 7] = [
     ("class", CLASS),
     ("string", STRING),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::{Change, Kind, Swap, field_swaps};
+
+    #[test]
+    fn field_swap_uses_the_header_anchor_and_ignores_other_phases() {
+        let changes = [
+            Change {
+                cursor: 100,
+                kind: Kind::Swap {
+                    left: 140,
+                    right: 180,
+                    width: 7,
+                },
+            },
+            Change {
+                cursor: 101,
+                kind: Kind::Swap {
+                    left: 180,
+                    right: 140,
+                    width: 7,
+                },
+            },
+        ];
+        assert_eq!(
+            field_swaps(&changes, 100).collect::<Vec<_>>(),
+            [Swap {
+                left: 40,
+                right: 80,
+                width: 7
+            }]
+        );
+    }
+}

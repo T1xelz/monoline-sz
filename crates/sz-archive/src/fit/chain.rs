@@ -82,7 +82,17 @@ impl Chain {
 /// value, or `None` when no chain of the tried shapes does.
 #[must_use]
 pub fn solve(pairs: &[(u64, u64)], width: u32) -> Option<Chain> {
-    search(&pairs[..pairs.len().min(SEARCH_PAIRS)], pairs, width, 0)
+    solve_masked(pairs, width, mask(width))
+}
+
+/// Solve with only the bits selected by `output_mask` constrained.
+pub(super) fn solve_masked(pairs: &[(u64, u64)], width: u32, output_mask: u64) -> Option<Chain> {
+    search(
+        &pairs[..pairs.len().min(SEARCH_PAIRS)],
+        pairs,
+        Constraints { width, output_mask },
+        0,
+    )
 }
 
 /// The simplest chain that maps all but a few pairs (at most one in
@@ -91,7 +101,15 @@ pub fn solve(pairs: &[(u64, u64)], width: u32) -> Option<Chain> {
 /// are searched on windows of the pairs in turn, until one has no wrong pair.
 #[must_use]
 pub fn solve_most(pairs: &[(u64, u64)], width: u32) -> Option<(Chain, usize)> {
-    if let Some(chain) = solve(pairs, width) {
+    solve_most_masked(pairs, width, mask(width))
+}
+
+pub(super) fn solve_most_masked(
+    pairs: &[(u64, u64)],
+    width: u32,
+    output_mask: u64,
+) -> Option<(Chain, usize)> {
+    if let Some(chain) = solve_masked(pairs, width, output_mask) {
         return Some((chain, 0));
     }
     let allowed = pairs.len() / OUTLIER_SHARE;
@@ -102,14 +120,20 @@ pub fn solve_most(pairs: &[(u64, u64)], width: u32) -> Option<(Chain, usize)> {
         .chunks(WINDOW)
         .filter(|window| window.len() == WINDOW)
         .take(WINDOWS)
-        .find_map(|window| search(window, pairs, width, allowed))
+        .find_map(|window| search(window, pairs, Constraints { width, output_mask }, allowed))
         .map(|chain| {
             let missed = pairs
                 .iter()
-                .filter(|&&(raw, value)| chain.apply(raw) != value)
+                .filter(|&&(raw, value)| (chain.apply(raw) ^ value) & output_mask != 0)
                 .count();
             (chain, missed)
         })
+}
+
+#[derive(Clone, Copy)]
+struct Constraints {
+    width: u32,
+    output_mask: u64,
 }
 
 /// The simplest chain whose constants fit `search` and that misses at most
@@ -117,19 +141,20 @@ pub fn solve_most(pairs: &[(u64, u64)], width: u32) -> Option<(Chain, usize)> {
 fn search(
     search: &[(u64, u64)],
     pairs: &[(u64, u64)],
-    width: u32,
+    constraints: Constraints,
     allowed: usize,
 ) -> Option<Chain> {
     let mut best: Option<Chain> = None;
 
     for pattern in PATTERNS {
-        for pre in 0..width {
-            for post in 0..width {
+        for pre in 0..constraints.width {
+            for post in 0..constraints.width {
                 let cost = pattern.len() + usize::from(pre != 0) + usize::from(post != 0);
                 if best.as_ref().is_some_and(|best| best.cost() <= cost) {
                     continue;
                 }
-                if let Some(chain) = refine(pattern, search, pairs, width, pre, post, allowed) {
+                if let Some(chain) = refine(pattern, search, pairs, constraints, pre, post, allowed)
+                {
                     best = Some(chain);
                 }
             }
@@ -145,23 +170,23 @@ fn refine(
     pattern: &[Operation],
     search: &[(u64, u64)],
     pairs: &[(u64, u64)],
-    width: u32,
+    constraints: Constraints,
     pre: u32,
     post: u32,
     allowed: usize,
 ) -> Option<Chain> {
     let mut search = search.to_vec();
     for _ in 0..=REFINEMENTS {
-        let constants = constants(pattern, &search, width, pre, post)?;
+        let constants = constants(pattern, &search, constraints, pre, post)?;
         let chain = Chain {
-            width,
+            width: constraints.width,
             pre,
             operations: pattern.iter().copied().zip(constants).collect(),
             post,
         };
         let mut missed = pairs
             .iter()
-            .filter(|&&(raw, value)| chain.apply(raw) != value);
+            .filter(|&&(raw, value)| (chain.apply(raw) ^ value) & constraints.output_mask != 0);
         let first = missed.next();
         if first.is_none() || missed.count() < allowed {
             return Some(chain);
@@ -175,28 +200,41 @@ fn refine(
 fn constants(
     pattern: &[Operation],
     pairs: &[(u64, u64)],
-    width: u32,
+    constraints: Constraints,
     pre: u32,
     post: u32,
 ) -> Option<Vec<u64>> {
+    let width = constraints.width;
     let inputs: Vec<(u64, u64)> = pairs
         .iter()
         .map(|&(raw, value)| (rotl(raw, pre, width), rotl(value, width - post, width)))
         .collect();
     let mut constants = vec![0u64; pattern.len()];
     let mut budget = NODE_BUDGET;
-    solve_bit(pattern, &inputs, width, 0, &mut constants, &mut budget).then_some(constants)
+    let constraints = Constraints {
+        width,
+        output_mask: rotl(constraints.output_mask, width - post, width),
+    };
+    solve_bit(
+        pattern,
+        &inputs,
+        constraints,
+        0,
+        &mut constants,
+        &mut budget,
+    )
+    .then_some(constants)
 }
 
 fn solve_bit(
     pattern: &[Operation],
     inputs: &[(u64, u64)],
-    width: u32,
+    constraints: Constraints,
     bit: u32,
     constants: &mut [u64],
     budget: &mut usize,
 ) -> bool {
-    if bit == width {
+    if bit == constraints.width {
         return true;
     }
     if *budget == 0 {
@@ -216,9 +254,9 @@ fn solve_bit(
                     Operation::Xor => value ^ (constant & low),
                 };
             }
-            value == output & low
+            (value ^ output) & low & constraints.output_mask == 0
         });
-        if fits && solve_bit(pattern, inputs, width, bit + 1, constants, budget) {
+        if fits && solve_bit(pattern, inputs, constraints, bit + 1, constants, budget) {
             return true;
         }
     }
@@ -276,8 +314,22 @@ impl fmt::Display for Chain {
 
 #[cfg(test)]
 mod tests {
-    use super::{solve, solve_most};
+    use super::{solve, solve_masked, solve_most};
     use crate::record::formula::Formula;
+
+    #[test]
+    fn masked_solver_ignores_only_unstored_output_bits() {
+        let output_mask = 0x50df;
+        let expected = |raw: u16| u64::from(raw.rotate_left(5) ^ 0xa729) & output_mask;
+        let pairs: Vec<_> = (0..64u16)
+            .map(|index| index.wrapping_mul(40503))
+            .map(|raw| (u64::from(raw), expected(raw)))
+            .collect();
+        let chain = solve_masked(&pairs, 16, output_mask).unwrap();
+        for raw in 0..=u16::MAX {
+            assert_eq!(chain.apply(u64::from(raw)) & output_mask, expected(raw));
+        }
+    }
 
     /// Pairs of a known chain over spread inputs; the solved chain must agree on all words.
     fn check(text: &str, width: u32) {
