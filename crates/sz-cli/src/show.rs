@@ -27,13 +27,14 @@ pub struct Arguments {
     /// The loaded class (a.b.C or a/b/C) or its Klass address (0x…).
     class: String,
 
-    /// Where the files are written.
-    #[arg(long, default_value = "out/global/runtime/show")]
-    out: PathBuf,
+    /// Where the files are written. Default: out/<client>/runtime/show.
+    #[arg(long)]
+    out: Option<PathBuf>,
 
-    /// Output folder of sz decode: the client's classes, as libraries for the decompiler.
-    #[arg(long, default_value = "out/global/static/decode")]
-    decoded: PathBuf,
+    /// Output folder of sz decode: the client's classes, as libraries for the
+    /// decompiler. Default: out/<client>/static/decode.
+    #[arg(long)]
+    decoded: Option<PathBuf>,
 
     /// Launcher of the Java tool, made by `gradlew installDist` in jvm/.
     #[arg(long, env = "SZ_DEOBFUSCATOR", default_value = TOOL)]
@@ -49,25 +50,29 @@ struct Report {
 }
 
 pub fn run(arguments: &Arguments) -> Result<()> {
+    let out = match &arguments.out {
+        Some(folder) => folder.clone(),
+        None => arguments.game.outputs()?.show(),
+    };
+    let decoded = match &arguments.decoded {
+        Some(folder) => folder.clone(),
+        None => arguments.game.outputs()?.decode(),
+    };
     let (jvm, format) = arguments.game.jvm_and_format()?;
     let klass = jvm.find_class(&arguments.class)?;
     let bytes = jvm.class_file(klass, &format)?;
     let name = jvm.class_label(klass).replace('/', ".");
 
-    fs::create_dir_all(&arguments.out)
-        .with_context(|| format!("cannot create {}", arguments.out.display()))?;
-    let class_file = arguments.out.join(format!("{name}.class"));
+    fs::create_dir_all(&out).with_context(|| format!("cannot create {}", out.display()))?;
+    let class_file = out.join(format!("{name}.class"));
     fs::write(&class_file, &bytes)
         .with_context(|| format!("cannot write {}", class_file.display()))?;
     println!("class: {}", class_file.display());
 
-    let mut tool_arguments: Vec<OsString> = vec![
-        "show".into(),
-        class_file.into(),
-        arguments.out.clone().into(),
-    ];
+    let mut tool_arguments: Vec<OsString> =
+        vec!["show".into(), class_file.into(), out.clone().into()];
     for jar in ["classes.jar", "libs.jar"] {
-        let library = arguments.decoded.join(jar);
+        let library = decoded.join(jar);
         if library.is_file() {
             tool_arguments.push("--lib".into());
             tool_arguments.push(library.into());

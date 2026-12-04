@@ -7,11 +7,14 @@
 //! - [`Process`]: the whole address space of a running process, read only:
 //!   bytes at any address, memory regions, thread environment blocks.
 //! - [`Writer`]: writing to a running process, opened apart from reading.
+//! - [`Client`]: which version of the game a folder or a process is.
 
+pub mod client;
 pub mod dump;
 pub mod live;
 mod write;
 
+pub use client::Client;
 pub use dump::{Dump, Section};
 pub use live::{LiveModule, Process, Region};
 pub use write::Writer;

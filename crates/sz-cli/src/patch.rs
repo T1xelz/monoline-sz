@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! <out>/<class>.after.jar   the class as it will be after the patch, as checked
-//! out/global/runtime/patches/*.json        backups, one for each applied patch
+//! out/<client>/runtime/patches/*.json   backups, one for each applied patch
 //! ```
 
 use std::fs;
@@ -42,12 +42,13 @@ pub struct Arguments {
     descriptor: Option<String>,
 
     /// Output folder of sz decode: the client's classes, for the verifier.
-    #[arg(long, default_value = "out/global/static/decode")]
-    decoded: PathBuf,
+    /// Default: out/<client>/static/decode.
+    #[arg(long)]
+    decoded: Option<PathBuf>,
 
-    /// Where the class after the patch is written.
-    #[arg(long, default_value = "out/global/runtime/patch")]
-    out: PathBuf,
+    /// Where the class after the patch is written. Default: out/<client>/runtime/patch.
+    #[arg(long)]
+    out: Option<PathBuf>,
 
     /// Launcher of the Java tool, made by `gradlew installDist` in jvm/.
     #[arg(long, env = "SZ_DEOBFUSCATOR", default_value = TOOL)]
@@ -57,7 +58,7 @@ pub struct Arguments {
     #[arg(long)]
     apply: bool,
 
-    /// Where the backup is saved; it must not exist. Default: out/global/runtime/patches/<time>-<pid>-<class>.json.
+    /// Where the backup is saved; it must not exist. Default: out/<client>/runtime/patches/<time>-<pid>-<class>.json.
     #[arg(long, requires = "apply")]
     backup: Option<PathBuf>,
 }
@@ -94,9 +95,15 @@ pub fn run(arguments: &Arguments) -> Result<()> {
         return Ok(());
     };
 
-    let jar = arguments
-        .out
-        .join(format!("{}.after.jar", plan.class.replace('/', ".")));
+    let out = match &arguments.out {
+        Some(folder) => folder.clone(),
+        None => arguments.game.outputs()?.patch(),
+    };
+    let decoded = match &arguments.decoded {
+        Some(folder) => folder.clone(),
+        None => arguments.game.outputs()?.decode(),
+    };
+    let jar = out.join(format!("{}.after.jar", plan.class.replace('/', ".")));
     sz_archive::jar::write(&jar, [(format!("{}.class", plan.class), after.as_slice())])?;
     deobfuscate::check(
         "check after the patch",
@@ -105,7 +112,7 @@ pub fn run(arguments: &Arguments) -> Result<()> {
     )?;
     let classpath: Vec<PathBuf> = ["classes.jar", "libs.jar"]
         .iter()
-        .map(|name| arguments.decoded.join(name))
+        .map(|name| decoded.join(name))
         .collect();
     deobfuscate::verify(&arguments.tool, "after the patch", &jar, &classpath, 0)?;
 
@@ -116,16 +123,19 @@ pub fn run(arguments: &Arguments) -> Result<()> {
     }
 
     let backup = Backup::of(&plan, identity)?;
-    let path = arguments.backup.clone().unwrap_or_else(|| {
+    let path = if let Some(path) = &arguments.backup {
+        path.clone()
+    } else {
         let time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |time| time.as_secs());
         let class = plan.class.rsplit('/').next().unwrap_or(&plan.class);
-        PathBuf::from(format!(
-            "out/global/runtime/patches/{time}-{}-{class}.json",
-            backup.identity.pid
-        ))
-    });
+        arguments
+            .game
+            .outputs()?
+            .patches()
+            .join(format!("{time}-{}-{class}.json", backup.identity.pid))
+    };
     backup.save(&path)?;
     println!("backup: {}", path.display());
 

@@ -25,6 +25,9 @@ use sz_archive::container::is_record_name;
 use sz_archive::families::{self, Family, VARIANTS};
 use sz_archive::record::restore;
 use sz_archive::{Cipher, Container, Format, Tables};
+use sz_process::Client as GameClient;
+
+use crate::outputs::{self, Outputs};
 
 /// Client files that decoding reads, besides `jvm.dll`.
 const INPUTS: [&str; 3] = ["classes.jar", "libs.jar", "win64/java/lib/modules"];
@@ -37,9 +40,13 @@ pub struct Arguments {
     #[arg(long, env = "SZ_GAME")]
     pub game: PathBuf,
 
-    /// Output folder.
-    #[arg(long, default_value = "out/global/static/decode")]
-    pub out: PathBuf,
+    /// Output folder. Default: out/<client>/static/decode.
+    #[arg(long)]
+    pub out: Option<PathBuf>,
+
+    /// Whose results these are (global or ru), when the client folder does not tell.
+    #[arg(long, env = "SZ_CLIENT")]
+    pub client: Option<GameClient>,
 
     /// Project data folder with jvm-tables.json and formats/.
     #[arg(long, env = "SZ_DATA", default_value = "data")]
@@ -120,6 +127,10 @@ struct FamilyReport {
 }
 
 pub fn run(arguments: &Arguments) -> Result<()> {
+    let out = match &arguments.out {
+        Some(out) => out.clone(),
+        None => Outputs::of(outputs::client(arguments.client, Some(&arguments.game))?).decode(),
+    };
     let jvm = arguments.game.join("win64/java/bin/server/jvm.dll");
     let jvm_sha256 = crate::sha256_file(&jvm)?;
 
@@ -132,8 +143,8 @@ pub fn run(arguments: &Arguments) -> Result<()> {
         cipher,
     };
 
-    fs::create_dir_all(arguments.out.join("variants"))
-        .with_context(|| format!("cannot create {}", arguments.out.display()))?;
+    fs::create_dir_all(out.join("variants"))
+        .with_context(|| format!("cannot create {}", out.display()))?;
 
     let mut archives = BTreeMap::new();
 
@@ -153,7 +164,7 @@ pub fn run(arguments: &Arguments) -> Result<()> {
         }
     }
 
-    write_jar(&arguments.out.join("classes.jar"), &decoded)?;
+    write_jar(&out.join("classes.jar"), &decoded)?;
     let strings = decoded.resources.get("strings.dat").cloned();
     for (number, classes) in variants.into_iter().enumerate() {
         let variant = Decoded {
@@ -164,17 +175,14 @@ pub fn run(arguments: &Arguments) -> Result<()> {
                 .collect(),
             ..Decoded::default()
         };
-        write_jar(
-            &arguments.out.join(format!("variants/{number}.jar")),
-            &variant,
-        )?;
+        write_jar(&out.join(format!("variants/{number}.jar")), &variant)?;
     }
     archives.insert("classes.jar".to_owned(), decoded.report());
 
     // Libraries and JDK: plain records only.
     for (input, output) in [("libs.jar", "libs.jar"), (INPUTS[2], "jdk.jar")] {
         let (decoded, _) = client.archive(&arguments.game.join(input))?;
-        write_jar(&arguments.out.join(output), &decoded)?;
+        write_jar(&out.join(output), &decoded)?;
         archives.insert(input.to_owned(), decoded.report());
     }
 
@@ -190,10 +198,10 @@ pub fn run(arguments: &Arguments) -> Result<()> {
     };
     print_summary(&report);
 
-    let report_path = arguments.out.join("report.json");
+    let report_path = out.join("report.json");
     fs::write(&report_path, serde_json::to_string_pretty(&report)? + "\n")
         .with_context(|| format!("cannot write {}", report_path.display()))?;
-    println!("Written to {}", arguments.out.display());
+    println!("Written to {}", out.display());
 
     Ok(())
 }

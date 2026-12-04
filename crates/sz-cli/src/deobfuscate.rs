@@ -1,9 +1,9 @@
 //! `sz deobfuscate`: step 2, from the jars of `sz decode` to clean jars.
 //!
 //! ```text
-//! <in>  = out/global/static/decode:       classes.jar, variants/<n>.jar, libs.jar, jdk.jar
+//! <in>  = out/<client>/static/decode:       classes.jar, variants/<n>.jar, libs.jar, jdk.jar
 //!                                         (no variants/ for classes from the running game)
-//! <out> = out/global/static/deobfuscate:  classes.jar, variants/<n>.jar, report.json,
+//! <out> = out/<client>/static/deobfuscate:  classes.jar, variants/<n>.jar, report.json,
 //!                                         logs/ (narumi), work/ (intermediate jars)
 //! ```
 //!
@@ -29,8 +29,11 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use sz_process::Client;
 use zip::write::{SimpleFileOptions, ZipWriter};
 use zip::{CompressionMethod, DateTime, ZipArchive};
+
+use crate::outputs::{self, Outputs};
 
 /// Variants of every class family, as `sz decode` writes them.
 const VARIANTS: usize = 10;
@@ -39,13 +42,17 @@ const VARIANTS: usize = 10;
 #[allow(clippy::doc_markdown)]
 #[derive(clap::Args)]
 pub struct Arguments {
-    /// Output folder of sz decode.
-    #[arg(long, default_value = "out/global/static/decode")]
-    pub input: PathBuf,
+    /// Output folder of sz decode. Default: out/<client>/static/decode.
+    #[arg(long)]
+    pub input: Option<PathBuf>,
 
-    /// Output folder.
-    #[arg(long, default_value = "out/global/static/deobfuscate")]
-    pub out: PathBuf,
+    /// Output folder. Default: out/<client>/static/deobfuscate.
+    #[arg(long)]
+    pub out: Option<PathBuf>,
+
+    /// Whose results these are: global or ru. Default: the client of SZ_GAME or of the running game.
+    #[arg(long, env = "SZ_CLIENT")]
+    pub client: Option<Client>,
 
     /// Launcher of the Java tool, made by `gradlew installDist` in jvm/.
     #[arg(long, env = "SZ_DEOBFUSCATOR", default_value = TOOL)]
@@ -153,6 +160,8 @@ struct Report {
 
 /// Where everything goes in the output folder.
 struct Layout {
+    /// The output of `sz decode` read.
+    input: PathBuf,
     out: PathBuf,
 }
 
@@ -175,16 +184,24 @@ pub fn run(arguments: &Arguments) -> Result<()> {
         );
     }
 
+    let outputs = || outputs::client(arguments.client, None).map(Outputs::of);
     let layout = Layout {
-        out: arguments.out.clone(),
+        input: match &arguments.input {
+            Some(input) => input.clone(),
+            None => outputs()?.decode(),
+        },
+        out: match &arguments.out {
+            Some(out) => out.clone(),
+            None => outputs()?.deobfuscate(),
+        },
     };
     for folder in ["variants", "logs", "work/fixed/variants"] {
-        let path = arguments.out.join(folder);
+        let path = layout.out.join(folder);
         fs::create_dir_all(&path).with_context(|| format!("cannot create {}", path.display()))?;
     }
 
     let mut jars = vec!["classes.jar".to_owned()];
-    if arguments.input.join("variants").is_dir() {
+    if layout.input.join("variants").is_dir() {
         jars.extend((0..VARIANTS).map(|number| format!("variants/{number}.jar")));
     }
 
@@ -192,12 +209,12 @@ pub fn run(arguments: &Arguments) -> Result<()> {
     let result = steps(arguments, &layout, &jars, &mut report);
 
     // The report is written even when a step fails, so that it can be read.
-    let report_path = arguments.out.join("report.json");
+    let report_path = layout.out.join("report.json");
     fs::write(&report_path, serde_json::to_string_pretty(&report)? + "\n")
         .with_context(|| format!("cannot write {}", report_path.display()))?;
 
     result.with_context(|| format!("report: {}", report_path.display()))?;
-    println!("Written to {}", arguments.out.display());
+    println!("Written to {}", layout.out.display());
     Ok(())
 }
 
@@ -211,7 +228,7 @@ fn steps(
 
     // 1. fix every jar.
     for jar in jars {
-        let fix = fix(tool, &arguments.input.join(jar), &layout.fixed(jar))?;
+        let fix = fix(tool, &layout.input.join(jar), &layout.fixed(jar))?;
         println!(
             "fix {jar}: {} classes, {} stores retyped, {} nops removed",
             fix.classes, fix.stores, fix.nops
@@ -224,22 +241,19 @@ fn steps(
     report.check = Some(check("check", tool, &fixed)?);
 
     // 3. transform the base jar, then every variant with the base jar as a library.
-    let libraries = [
-        arguments.input.join("libs.jar"),
-        arguments.input.join("jdk.jar"),
-    ];
+    let libraries = [layout.input.join("libs.jar"), layout.input.join("jdk.jar")];
     let base = transform(
         tool,
         layout,
         "classes",
         &layout.fixed("classes.jar"),
-        &arguments.out.join("classes.jar"),
+        &layout.out.join("classes.jar"),
         &libraries,
     )?;
     report.transform.insert("classes.jar".to_owned(), base);
 
     // The base jar holds one variant of every family; the library must not hold a second copy.
-    let base_library = arguments.out.join("work/base-without-families.jar");
+    let base_library = layout.out.join("work/base-without-families.jar");
     if let Some(first) = jars.get(1) {
         without_classes_of(
             &layout.fixed("classes.jar"),
@@ -256,14 +270,14 @@ fn steps(
             layout,
             &name,
             &layout.fixed(jar),
-            &arguments.out.join(jar),
+            &layout.out.join(jar),
             &variant_libraries,
         )?;
         report.transform.insert(jar.clone(), variant);
     }
 
     // 4. final checks: structure again, no string table read left, HotSpot and Vineflower.
-    let results: Vec<PathBuf> = jars.iter().map(|jar| arguments.out.join(jar)).collect();
+    let results: Vec<PathBuf> = jars.iter().map(|jar| layout.out.join(jar)).collect();
     report.final_check = Some(check("final check", tool, &results)?);
 
     let left: Vec<String> = report

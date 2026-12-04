@@ -42,7 +42,7 @@ sz decode: classes.jar, variants/<n>.jar, libs.jar, jdk.jar
 
 ```
 sz decode                    шаг 1
-sz deobfuscate               шаг 2: читает out/global/static/decode, пишет out/global/static/deobfuscate
+sz deobfuscate               шаг 2: читает out/<клиент>/static/decode, пишет out/<клиент>/static/deobfuscate
 sz build                     оба шага подряд
 ```
 
@@ -207,7 +207,7 @@ narumi с трансформерами по порядку: `StringDatInlineTran
   смог записать и сохранил как был, исключение в трансформере, класс,
   загруженный как файл. Любое такое сообщение — ошибка команды с текстом, а
   недоделанный jar удаляется. Лог каждого запуска —
-  `out/global/static/deobfuscate/logs/transform-<jar>.log`.
+  `out/<клиент>/static/deobfuscate/logs/transform-<jar>.log`.
 - **Нет `strings.dat` или расшифровщика — ошибка**, а не молчаливый пропуск.
 - **Чтения таблицы строк считаются по полю с владельцем** (`StringTable`).
 - **Варианты получают полные библиотеки**, без вырезания минимального набора:
@@ -252,7 +252,7 @@ narumi с трансформерами по порядку: `StringDatInlineTran
 [--lib <jar>]...` пишет `javap -c -p -s -constants` и исходник Vineflower
 одного класса; её запускает `sz live show` (вкладка «Игра» окна).
 
-`sz build` = `sz decode` + `sz deobfuscate`. Итог — `out/global/static/deobfuscate`:
+`sz build` = `sz decode` + `sz deobfuscate`. Итог — `out/<клиент>/static/deobfuscate`:
 `classes.jar`, `variants/<n>.jar`, `report.json`; промежуточное — в `work/`,
 логи narumi — в `logs/`.
 

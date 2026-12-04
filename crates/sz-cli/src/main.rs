@@ -6,6 +6,7 @@
 mod decode;
 mod deobfuscate;
 mod live;
+mod outputs;
 mod patch;
 mod remap;
 mod runtime;
@@ -18,6 +19,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use sha2::{Digest, Sha256};
+
+use crate::outputs::Outputs;
 
 /// Tools for the STALZONE client.
 #[derive(Parser)]
@@ -58,9 +61,9 @@ struct Build {
     #[command(flatten)]
     decode: decode::Arguments,
 
-    /// Output folder of step 2.
-    #[arg(long, default_value = "out/global/static/deobfuscate")]
-    deobfuscate_out: PathBuf,
+    /// Output folder of step 2. Default: out/<client>/static/deobfuscate.
+    #[arg(long)]
+    deobfuscate_out: Option<PathBuf>,
 
     /// Launcher of the Java tool, made by `gradlew installDist` in jvm/.
     #[arg(long, env = "SZ_DEOBFUSCATOR", default_value = deobfuscate::TOOL)]
@@ -72,33 +75,46 @@ struct Build {
     runtime: bool,
 
     /// Output folder of --runtime: input/ for step 2, deobfuscate/ from it.
-    #[arg(long, default_value = "out/global/runtime")]
-    runtime_out: PathBuf,
+    /// Default: out/<client>/runtime.
+    #[arg(long)]
+    runtime_out: Option<PathBuf>,
 
     /// Id of the game process for --runtime, when several are running.
     #[arg(long)]
     pid: Option<u32>,
 
     /// Executable name of the game for --runtime.
-    #[arg(long, default_value = "stalzonew.exe")]
+    #[arg(long, default_value = outputs::GAME)]
     process: String,
 }
 
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Command::Build(build) => {
+        Command::Build(mut build) => {
+            let client = outputs::client(build.decode.client, Some(&build.decode.game))?;
+            let outputs = Outputs::of(client);
+            let decoded = build
+                .decode
+                .out
+                .get_or_insert_with(|| outputs.decode())
+                .clone();
             decode::run(&build.decode)?;
             let (input, out) = if build.runtime {
                 let game = live::Game::new(build.pid, build.process, build.decode.data.clone());
-                let input = build.runtime_out.join("input");
-                runtime::run(&game, &build.decode.out, &input)?;
-                (input, build.runtime_out.join("deobfuscate"))
+                let runtime = build.runtime_out.unwrap_or_else(|| outputs.runtime());
+                let input = runtime.join("input");
+                runtime::run(&game, &decoded, &input)?;
+                (input, runtime.join("deobfuscate"))
             } else {
-                (build.decode.out.clone(), build.deobfuscate_out)
+                let out = build
+                    .deobfuscate_out
+                    .unwrap_or_else(|| outputs.deobfuscate());
+                (decoded, out)
             };
             deobfuscate::run(&deobfuscate::Arguments {
-                input,
-                out,
+                input: Some(input),
+                out: Some(out),
+                client: Some(client),
                 tool: build.tool,
             })
         }

@@ -1,7 +1,7 @@
 //! `sz build --runtime`: the game's classes from the running game instead of the archive.
 //!
 //! ```text
-//! <out> = out/global/runtime/input:  classes.jar        loaded game classes and the client's resources
+//! <out> = out/<client>/runtime/input:  classes.jar        loaded game classes and the client's resources
 //!                                    libs.jar, jdk.jar  from sz decode
 //!                                    report.json
 //! ```

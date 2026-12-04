@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Subcommand;
 use indicatif::{ProgressBar, ProgressStyle};
 use sz_archive::Format;
@@ -10,6 +10,7 @@ use sz_jvm::{Jvm, Layout, Object, Origin, Value};
 use sz_patch::Identity;
 use sz_process::{LiveModule, Process};
 
+use crate::outputs::{self, Outputs};
 use crate::{patch, show};
 
 /// Failed classes listed by `sz live dump`; the rest are only counted.
@@ -469,6 +470,13 @@ struct Opened {
 impl Game {
     pub fn new(pid: Option<u32>, process: String, data: PathBuf) -> Self {
         Self { pid, process, data }
+    }
+
+    /// The results folders of this game's client, told by where it runs from.
+    pub fn outputs(&self) -> Result<Outputs> {
+        let client = outputs::running(self.pid, &self.process)
+            .context("the game does not run from bin_global or bin_ru: pass the folders")?;
+        Ok(Outputs::of(client))
     }
 
     fn open(&self, rediscover: bool) -> Result<Opened> {

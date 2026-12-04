@@ -137,7 +137,7 @@ sz live restore <backup.json>                                              от�
 Любой отказ — и не пишется ничего. Запись (`--apply`, гарантии старого кода):
 
 1. Бэкап сохраняется до первой записи, файл создаётся только новый
-   (`out/global/runtime/patches/<время>-<pid>-<класс>.json` или `--backup`). В нём — запуск
+   (`out/<клиент>/runtime/patches/<время>-<pid>-<класс>.json` или `--backup`). В нём — запуск
    игры (pid, время старта процесса, sha256 и база `jvm.dll`), `Klass`, для
    каждого метода адреса `Method` и кода, байты до и после, sha256 класса из
    памяти до и после.
@@ -310,9 +310,9 @@ cargo run --release -p sz-cli -- build --runtime --game "C:\Program Files (x86)\
 ```
 
 ```
-out/global/runtime/input/        classes.jar (классы из памяти + ресурсы клиента),
+out/<клиент>/runtime/input/        classes.jar (классы из памяти + ресурсы клиента),
                           libs.jar, jdk.jar (из sz decode), report.json
-out/global/runtime/deobfuscate/  шаг 2 на этой папке, как у sz build
+out/<клиент>/runtime/deobfuscate/  шаг 2 на этой папке, как у sz build
 ```
 
 | Проверка | Результат |

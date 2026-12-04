@@ -62,7 +62,7 @@ Python как лямбды (`rotate(a, 10) ^ 0x460 - 0x102c` и подобные
 ## Команда `sz decode`
 
 ```powershell
-cargo run --release -p sz-cli -- decode --game "<клиент>\bin_global" [--out out/global/static/decode] [--variant 0]
+cargo run --release -p sz-cli -- decode --game "<клиент>\bin_global" [--out out/<клиент>/static/decode] [--variant 0]
 ```
 
 | Файл в `--out` | Что внутри |

@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, RichText};
 
 use crate::build::BuildTab;
-use crate::client::{Client, check_folder, jvm_sha256};
+use crate::client::{Client, check_folder, find, jvm_sha256};
 use crate::game::Watcher;
 use crate::live::LiveTab;
 use crate::settings::Settings;
@@ -70,7 +70,7 @@ impl App {
         let mut settings = Settings::load();
         for client in Client::ALL {
             if !settings.folders.contains_key(&client)
-                && let Some(folder) = client.find()
+                && let Some(folder) = find(client)
             {
                 settings.folders.insert(client, folder);
             }
