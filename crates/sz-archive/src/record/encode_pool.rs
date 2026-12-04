@@ -181,7 +181,7 @@ pub(crate) fn write(
             }
 
             Entry::Number(pool::FLOAT, value) => {
-                let (variant, formula) = first_variant(&formats.float)?;
+                let (variant, formula) = float_variant(&formats.float)?;
                 scramble(writer, start, tags.float, variant, tables, format)?;
                 writer.u32(formula.invert32(u32_of(value)));
             }
@@ -282,6 +282,22 @@ fn utf8_length_word(format: &Format, length: usize) -> Result<u16> {
         Ok(decoded) if decoded == length => Ok(word),
         _ => Err(cannot()),
     }
+}
+
+/// Float variant checked in the game (412 raw-bit checks, 2026-11-28). The
+/// game reads variant 0x00 differently from its formula: 7/3 0x40155555
+/// came back as 0x40154555.
+const FLOAT_VARIANT: u8 = 0xef;
+
+fn float_variant(formulas: &HashMap<u8, Formula>) -> Result<(u8, &Formula)> {
+    formulas
+        .get_key_value(&FLOAT_VARIANT)
+        .map(|(variant, formula)| (*variant, formula))
+        .ok_or_else(|| {
+            Error::Record(format!(
+                "the format has no float variant {FLOAT_VARIANT:#04x}, the one checked in the game"
+            ))
+        })
 }
 
 /// The lowest variant with a formula: any of them reads the same value.
