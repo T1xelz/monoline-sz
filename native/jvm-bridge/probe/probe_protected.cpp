@@ -2,17 +2,34 @@
 // the game's class loader. Every <binary.name>.e629 file next to the DLL
 // (made by `sz encode`) is defined and initialized; the fixture class
 // sz.probe.E629Probe (probe/fixture) is then also constructed and called.
+//
+// With load-order.txt next to the DLL (written by a client build such as
+// SZInternal) the records are defined in its order, which puts superclasses
+// and interfaces first because defineClass resolves them at once. Only after
+// every class is defined is the entry class initialized and its static ()V
+// entry method called, so no static initializer runs half-loaded code.
 
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <optional>
+#include <set>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "probe.hpp"
 
 constexpr std::string_view sz_probe_fixture_name = "sz.probe.E629Probe";
+
+// load-order.txt: one binary class name per line, then "entry <class> <method>".
+struct sz_probe_LoadOrder {
+    std::vector<std::string> classes;
+    std::string entry_class;
+    std::string entry_method;
+};
 
 // What one step run needs for every record: the loader and Class.forName.
 struct sz_probe_Loader {
@@ -36,6 +53,59 @@ static std::vector<std::filesystem::path> sz_probe_records(const std::filesystem
         }
     }
     return records;
+}
+
+static std::optional<sz_probe_LoadOrder> sz_probe_read_order(const std::filesystem::path& directory) {
+    std::ifstream file(directory / "load-order.txt");
+    if (!file) {
+        return std::nullopt;
+    }
+
+    sz_probe_LoadOrder order;
+    std::string line;
+    while (std::getline(file, line)) {
+        if (!line.empty() && line.back() == '') {
+            line.pop_back();
+        }
+        if (line.empty()) {
+            continue;
+        }
+
+        std::istringstream words(line);
+        std::string first;
+        words >> first;
+        if (first == "entry") {
+            words >> order.entry_class >> order.entry_method;
+        } else {
+            order.classes.push_back(first);
+        }
+    }
+
+    if (order.entry_class.empty() || order.entry_method.empty()) {
+        throw std::runtime_error("load-order.txt has no \"entry <class> <method>\" line");
+    }
+    return order;
+}
+
+// Every record must be listed and every listed class must have a record.
+static void sz_probe_check_order(const sz_probe_LoadOrder& order,
+                                 const std::vector<std::filesystem::path>& records) {
+    std::set<std::string, std::less<>> files;
+    for (const auto& path : records) {
+        files.insert(path.stem().string());
+    }
+
+    const std::set<std::string, std::less<>> listed(order.classes.begin(), order.classes.end());
+    for (const auto& name : files) {
+        if (!listed.contains(name)) {
+            throw std::runtime_error("record " + name + ".e629 is missing from load-order.txt");
+        }
+    }
+    for (const auto& name : listed) {
+        if (!files.contains(name)) {
+            throw std::runtime_error("load-order.txt lists " + name + " without " + name + ".e629");
+        }
+    }
 }
 
 static sz_jvm_Global sz_probe_java_string(const sz_probe_Loader& loader, const std::string& text) {
@@ -87,6 +157,35 @@ static sz_jvm_Global sz_probe_initialize(sz_probe_Report& report, const sz_probe
             loader.runtime, session.stub, session.thread, loader.for_name, {}, arguments, false));
     report.check("Class " + sz_probe_hex(mirror.address), static_cast<bool>(mirror));
     return {loader.runtime, session.stub, session.vm, mirror};
+}
+
+// Calls the static ()V entry method of an initialized class.
+static void sz_probe_call_entry(sz_probe_Report& report, const sz_probe_Loader& loader,
+                                const sz_jvm_Global& mirror, const std::string& method) {
+    const auto& session = loader.session;
+    const auto& runtime = loader.runtime;
+    const auto klass = *reinterpret_cast<const std::uintptr_t*>(mirror.get().address
+                                                                + runtime.layout().mirror_klass);
+
+    report.say("call entry " + method + "()");
+    (void)sz_jvm_call(runtime, session.stub, session.thread,
+                      runtime.find_method(klass, method, "()V", true), {}, {}, false);
+    report.check("entry " + method + "() returned", true);
+}
+
+// Defines the records in load-order.txt order, then runs the entry.
+static void sz_probe_load_ordered(sz_probe_Report& report, const sz_probe_Loader& loader,
+                                  const sz_probe_LoadOrder& order) {
+    const auto directory = sz_probe_directory();
+    report.say("load-order.txt: " + std::to_string(order.classes.size()) + " classes, entry "
+               + order.entry_class + "." + order.entry_method);
+
+    for (const auto& name : order.classes) {
+        sz_probe_define(report, loader, name, sz_probe_read_file(directory / (name + ".e629")));
+    }
+
+    const auto mirror = sz_probe_initialize(report, loader, order.entry_class);
+    sz_probe_call_entry(report, loader, mirror, order.entry_method);
 }
 
 // The fixture: the constructor sets x = 7, v() returns 10, w() counts calls.
@@ -144,6 +243,13 @@ void sz_probe_protected(sz_probe_Report& report) {
                                     "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;",
                                     true),
         };
+
+        const auto order = sz_probe_read_order(sz_probe_directory());
+        if (order) {
+            sz_probe_check_order(*order, records);
+            sz_probe_load_ordered(report, loader, *order);
+            return;
+        }
 
         for (const auto& path : records) {
             const auto name = path.stem().string();
