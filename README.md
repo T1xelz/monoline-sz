@@ -8,6 +8,9 @@
 
 ## Быстрый старт
 
+Все команды здесь и в `docs/` — для **PowerShell** (Windows PowerShell 5.1
+или PowerShell 7), открытого в папке проекта. В `cmd` они не работают.
+
 1. Поставить инструменты (Rust, JDK и др.), потом открыть новый терминал:
 
    ```powershell
@@ -40,6 +43,18 @@ cargo build --release
 
 В таблицах ниже `sz` — это `.\target\release\sz.exe`. Справка по любой
 команде: `sz <команда> --help`.
+
+Чтобы писать просто `sz` в любом окне PowerShell, один раз выполнить в папке
+проекта (добавляет функцию `sz` в профиль PowerShell):
+
+```powershell
+if (-not (Test-Path $PROFILE)) { New-Item -ItemType File -Force $PROFILE }
+Add-Content $PROFILE "function sz { & '$PWD\target\release\sz.exe' @args }"
+```
+
+Потом открыть новое окно PowerShell. Если оно пишет, что выполнение
+сценариев отключено, профилю нужно разрешение (только для своего
+пользователя): `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
 
 ### Классы игры
 
