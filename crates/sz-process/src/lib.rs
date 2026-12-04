@@ -12,12 +12,14 @@
 
 pub mod client;
 pub mod dump;
+mod exports;
 pub mod live;
 mod load;
 mod write;
 
 pub use client::Client;
 pub use dump::{Dump, Section};
+pub use exports::exports;
 pub use live::{LiveModule, Process, Region};
 pub use load::load_library;
 pub use write::Writer;

@@ -22,6 +22,10 @@ use std::collections::HashMap;
 use unicorn_engine::unicorn_const::{Arch, HookType, Mode, Permission};
 use unicorn_engine::{RegisterX86, Unicorn};
 
+mod trace;
+
+pub use trace::{Access, DATA, DATA_SIZE, Finish, Invocation, Stub};
+
 pub const PAGE: u64 = 0x1000;
 const PAGE_BYTES: usize = 0x1000;
 
@@ -310,11 +314,7 @@ impl<'s> Emulator<'s> {
                     let mut page = address & !(PAGE - 1);
 
                     while page <= last {
-                        let Some(bytes) = source.page(page) else {
-                            return false;
-                        };
-                        let _ = machine.mem_map(page, PAGE_BYTES, Permission::ALL);
-                        if machine.mem_write(page, &bytes).is_err() {
+                        if !copy_page(machine, source, page) {
                             return false;
                         }
                         page += PAGE;
@@ -326,6 +326,15 @@ impl<'s> Emulator<'s> {
 
         Some(machine)
     }
+}
+
+/// Map the page at `page` and fill it with the game's bytes.
+fn copy_page<D>(machine: &mut Unicorn<'_, D>, source: &dyn Source, page: u64) -> bool {
+    let Some(bytes) = source.page(page) else {
+        return false;
+    };
+    let _ = machine.mem_map(page, PAGE_BYTES, Permission::ALL);
+    machine.mem_write(page, &bytes).is_ok()
 }
 
 /// Set `machine` up to call `entry`: our arena as new, registers cleared, then

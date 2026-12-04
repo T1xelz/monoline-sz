@@ -16,6 +16,7 @@ mod layout;
 mod memory;
 mod methods;
 mod names;
+mod parser;
 mod runtime;
 mod values;
 
@@ -32,6 +33,7 @@ pub use discover::discover;
 pub use fields::Field;
 pub use layout::Layout;
 pub use methods::{Code, Handler, Method};
+pub use parser::{DEFAULT_LIMIT, Parser, ParserTrace, StreamAccess};
 pub use runtime::Jvm;
 pub use values::{Object, Value};
 
@@ -132,6 +134,9 @@ pub enum Error {
 
     #[error("class file: {0}")]
     ClassFile(String),
+
+    #[error("class parser: {0}")]
+    Parser(String),
 
     #[error(transparent)]
     Archive(#[from] sz_archive::Error),

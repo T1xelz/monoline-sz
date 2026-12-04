@@ -6,6 +6,7 @@
 mod decode;
 mod deobfuscate;
 mod encode;
+mod format;
 mod live;
 mod outputs;
 mod patch;
@@ -57,6 +58,10 @@ enum Command {
     /// Read the running game: JVM layout, classes.
     #[command(subcommand)]
     Live(live::Command),
+
+    /// The record format of a jvm.dll build: trace the game's parser on a record.
+    #[command(subcommand)]
+    Format(format::Command),
 }
 
 // The doc comments are the --help text, so they are plain words, not Markdown.
@@ -128,6 +133,7 @@ fn main() -> Result<()> {
         Command::Deobfuscate(arguments) => deobfuscate::run(&arguments),
         Command::Remap(arguments) => remap::run(&arguments),
         Command::Tables(command) => tables::run(&command),
+        Command::Format(command) => format::run(&command),
         Command::Live(command) => live::run(&command),
     }
 }
