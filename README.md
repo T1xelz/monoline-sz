@@ -67,6 +67,7 @@ Add-Content $PROFILE "function sz { & '$PWD\target\release\sz.exe' @args }"
 | `sz remap` | найти классы, методы и поля игры по их поведению | не нужна | `mappings` |
 | `sz encode <файл.class>… [--out <папка>]` | обычный `.class` → зашифрованная запись `<имя>.e629`, которую игра загружает как свой класс | не нужна | рядом с `.class` или в `--out` |
 | `sz tables status` / `check` / `snapshot` | таблицы `jvm.dll` для расшифровки: есть ли они для этой версии игры, работают ли; после обновления игры — снять заново | для `snapshot` | `data/` |
+| `sz tables find` | найти таблицы в новом `jvm.dll` без сохранённых адресов ([data-discovery.md](docs/data-discovery.md)) | запущена или `--dump` | `data/` |
 
 `<папка клиента>` — например
 `C:\Program Files (x86)\Steam\steamapps\common\STALZONE\bin_global`.

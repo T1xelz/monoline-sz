@@ -16,6 +16,7 @@ pub struct Dump {
 }
 
 /// One entry of a PE section table.
+#[derive(Debug, Clone)]
 pub struct Section {
     pub name: String,
     pub rva: u32,
@@ -25,6 +26,12 @@ pub struct Section {
 }
 
 impl Dump {
+    /// The section table of the dump.
+    #[must_use]
+    pub fn sections(&self) -> &[Section] {
+        &self.sections
+    }
+
     /// Read a dump of `jvm.dll`.
     ///
     /// # Errors

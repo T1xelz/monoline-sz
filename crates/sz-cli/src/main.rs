@@ -13,6 +13,7 @@ mod remap;
 mod runtime;
 mod show;
 mod tables;
+mod tables_find;
 
 use std::fs;
 use std::path::{Path, PathBuf};

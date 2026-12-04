@@ -234,15 +234,28 @@ impl Cipher {
     // ------------------------------------------------------------ blocks
 
     fn decrypt_block(&self, block: &[u8; 16]) -> [u8; 16] {
-        let rounds = self.round_keys.len();
-        let mut state = xor(block, &self.round_keys[rounds - 1]);
+        self.decrypt_block_with(&self.round_keys, block)
+    }
 
-        for round_key in self.round_keys[1..rounds - 1].iter().rev() {
+    /// Round keys of another key with this cipher's S-box: for trying keys
+    /// without building a whole cipher for each.
+    #[must_use]
+    pub fn round_keys(&self, key: &[u8; 16], round_constants: &[u8; 11]) -> Vec<[u8; 16]> {
+        expand_key(key, &self.substitution, round_constants)
+    }
+
+    /// Decrypt one block with the given round keys (no CBC).
+    #[must_use]
+    pub fn decrypt_block_with(&self, round_keys: &[[u8; 16]], block: &[u8; 16]) -> [u8; 16] {
+        let rounds = round_keys.len();
+        let mut state = xor(block, &round_keys[rounds - 1]);
+
+        for round_key in round_keys[1..rounds - 1].iter().rev() {
             let shifted = xor(&self.inverse_shift_substitute(&state), round_key);
             state = self.inverse_mix_columns(&shifted);
         }
 
-        xor(&self.inverse_shift_substitute(&state), &self.round_keys[0])
+        xor(&self.inverse_shift_substitute(&state), &round_keys[0])
     }
 
     fn encrypt_block(&self, block: &[u8; 16]) -> [u8; 16] {

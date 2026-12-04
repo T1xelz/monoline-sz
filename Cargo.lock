@@ -3227,6 +3227,7 @@ dependencies = [
  "hex",
  "md-5",
  "proptest",
+ "rayon",
  "serde",
  "serde_json",
  "sha2",

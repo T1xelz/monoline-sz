@@ -5,10 +5,11 @@
 //! sz tables check                   decode classes.jar with the saved tables, without the game
 //! sz tables snapshot                take the tables again from the running game, check, save
 //! sz tables snapshot --dump FILE    the same from a saved dump of jvm.dll
+//! sz tables find [--dump FILE]      find the tables without saved locations (a new build)
 //! ```
 //!
-//! Snapshot reads every table where the saved locations say. Finding the tables
-//! of a new `jvm.dll` build, whose locations are not known yet, is not done yet.
+//! Snapshot reads every table where the saved locations say; find searches the
+//! whole module for them (`tables_find.rs`).
 
 use std::path::{Path, PathBuf};
 
@@ -16,7 +17,7 @@ use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use sz_archive::record::restore;
 use sz_archive::{Cipher, Container, Format, Tables};
-use sz_process::{Dump, Memory, Process};
+use sz_process::{Dump, Memory, Process, Section};
 
 /// Share of classes.jar records that must restore for tables to count as right.
 /// The rest are class family variants (another IV) and one blob.
@@ -32,6 +33,9 @@ pub enum Command {
 
     /// Take the tables again from the running game or a dump of jvm.dll, check and save them.
     Snapshot(Snapshot),
+
+    /// Find the tables in the running game or a dump of jvm.dll without saved locations.
+    Find(Snapshot),
 }
 
 // The doc comments are the --help text, so they are plain words, not Markdown.
@@ -40,18 +44,18 @@ pub enum Command {
 pub struct Client {
     /// Client folder that holds classes.jar (bin_global or bin_ru).
     #[arg(long, env = "SZ_GAME")]
-    game: PathBuf,
+    pub game: PathBuf,
 
     /// Project data folder with jvm-tables.json and formats/.
     #[arg(long, env = "SZ_DATA", default_value = "data")]
-    data: PathBuf,
+    pub data: PathBuf,
 }
 
 #[allow(clippy::doc_markdown)]
 #[derive(clap::Args)]
 pub struct Snapshot {
     #[command(flatten)]
-    client: Client,
+    pub client: Client,
 
     /// Read a saved dump of jvm.dll instead of the running game.
     #[arg(long, conflicts_with_all = ["pid", "process"])]
@@ -67,7 +71,7 @@ pub struct Snapshot {
 
     /// Check the tables but do not save them.
     #[arg(long)]
-    dry_run: bool,
+    pub dry_run: bool,
 }
 
 pub fn run(command: &Command) -> Result<()> {
@@ -75,6 +79,7 @@ pub fn run(command: &Command) -> Result<()> {
         Command::Status(client) => status(client),
         Command::Check(client) => check(client),
         Command::Snapshot(snapshot) => take_snapshot(snapshot),
+        Command::Find(snapshot) => crate::tables_find::run(snapshot),
     }
 }
 
@@ -108,25 +113,36 @@ fn check(client: &Client) -> Result<()> {
     Ok(())
 }
 
+/// The build and the memory of its `jvm.dll`: of the dump (the installed
+/// build), or of the module in the running game. With the section table.
+pub fn open_memory(snapshot: &Snapshot) -> Result<(String, Box<dyn Memory>, Vec<Section>)> {
+    if let Some(dump) = &snapshot.dump {
+        let dump = Dump::open(dump)?;
+        let sections = dump.sections().to_vec();
+        return Ok((snapshot.client.jvm_sha256()?, Box::new(dump), sections));
+    }
+
+    let process = match snapshot.pid {
+        Some(pid) => Process::open(pid)?,
+        None => Process::find(&snapshot.process)?,
+    };
+    let module = process.module("jvm.dll")?;
+    println!(
+        "process {}, jvm.dll from {}",
+        process.pid(),
+        module.path.display()
+    );
+    let sections = module.sections()?;
+    Ok((
+        crate::sha256_file(&module.path)?,
+        Box::new(module),
+        sections,
+    ))
+}
+
 fn take_snapshot(snapshot: &Snapshot) -> Result<()> {
     let client = &snapshot.client;
-
-    // The build: of the dumped jvm.dll (the installed one), or of the module in the game.
-    let (jvm_sha256, memory): (String, Box<dyn Memory>) = if let Some(dump) = &snapshot.dump {
-        (client.jvm_sha256()?, Box::new(Dump::open(dump)?))
-    } else {
-        let process = match snapshot.pid {
-            Some(pid) => Process::open(pid)?,
-            None => Process::find(&snapshot.process)?,
-        };
-        let module = process.module("jvm.dll")?;
-        println!(
-            "process {}, jvm.dll from {}",
-            process.pid(),
-            module.path.display()
-        );
-        (crate::sha256_file(&module.path)?, Box::new(module))
-    };
+    let (jvm_sha256, memory, _) = open_memory(snapshot)?;
 
     let layout = Tables::load(&client.tables_path(), &jvm_sha256).with_context(|| {
         format!("no saved locations for jvm.dll {jvm_sha256}: finding the tables of a new build is not done yet")
@@ -159,7 +175,7 @@ fn take_snapshot(snapshot: &Snapshot) -> Result<()> {
 }
 
 /// Restore every record of classes.jar; enough of them must restore.
-fn verify(game: &Path, tables: &Tables, format: &Format) -> Result<()> {
+pub fn verify(game: &Path, tables: &Tables, format: &Format) -> Result<()> {
     let cipher = Cipher::new(&tables.cipher)?;
     let container = Container::open(&game.join("classes.jar"))?;
     let records = container.record_names()?;
@@ -196,7 +212,7 @@ impl Client {
         crate::sha256_file(&self.game.join("win64/java/bin/server/jvm.dll"))
     }
 
-    fn tables_path(&self) -> PathBuf {
+    pub fn tables_path(&self) -> PathBuf {
         self.data.join("jvm-tables.json")
     }
 }
