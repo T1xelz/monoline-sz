@@ -400,6 +400,53 @@ std::vector<sz_jvm_Method> sz_jvm_Runtime::declared_methods(std::uintptr_t klass
     return declared_methods_view(klass);
 }
 
+// A Method* whose ConstMethod's pool is held by `klass`.
+static bool sz_jvm_method_of(std::uintptr_t method, std::uintptr_t klass) {
+    const auto& layout_info = sz_jvm_active_layout();
+    if (!method || (method & 7U)
+        || !sz_jvm_is_readable(method + layout_info.method_const_method, 8)) {
+        return false;
+    }
+    const auto const_method = sz_jvm_load<std::uintptr_t>(method + layout_info.method_const_method);
+    if (!const_method || (const_method & 7U)
+        || !sz_jvm_is_readable(const_method + layout_info.const_method_constants, 8)) {
+        return false;
+    }
+    const auto pool =
+            sz_jvm_load<std::uintptr_t>(const_method + layout_info.const_method_constants);
+    return pool && !(pool & 7U) && sz_jvm_is_readable(pool + layout_info.cp_holder, 8)
+           && sz_jvm_load<std::uintptr_t>(pool + layout_info.cp_holder) == klass;
+}
+
+std::uintptr_t sz_jvm_Runtime::method_array(std::uintptr_t klass, std::uint16_t count) const {
+    const std::lock_guard lock(mutex_);
+    const auto& layout_info = sz_jvm_active_layout();
+    const auto vtable = sz_jvm_load<std::uintptr_t>(klass);
+    const auto entry = sz_jvm_load<std::uintptr_t>(
+            vtable + layout_info.slot_method_array * sizeof(std::uintptr_t));
+    const auto found = sz_jvm_emulate_until(
+            entry, klass, 0,
+            [&](const sz_jvm_Registers& registers) -> std::optional<std::uintptr_t> {
+                for (const auto value : registers) {
+                    if (!value || (value & 7U) || value < 0x10000
+                        || !sz_jvm_is_readable(value, 8 + 8ULL * count)
+                        || sz_jvm_load<std::uint32_t>(value) != count) {
+                        continue;
+                    }
+                    if (sz_jvm_method_of(sz_jvm_load<std::uintptr_t>(value + 8), klass)
+                        && sz_jvm_method_of(sz_jvm_load<std::uintptr_t>(value + 8ULL * count),
+                                            klass)) {
+                        return value;
+                    }
+                }
+                return std::nullopt;
+            });
+    if (!found) {
+        throw std::runtime_error("HotSpot method array was not produced by the Klass");
+    }
+    return *found;
+}
+
 const std::vector<sz_jvm_Method>&
 sz_jvm_Runtime::declared_methods_view(std::uintptr_t klass) const {
     const std::lock_guard lock(mutex_);
@@ -425,51 +472,20 @@ sz_jvm_Runtime::declared_methods_view(std::uintptr_t klass) const {
         return store({});
     }
 
-    const auto pool = constant_pool(klass);
-    const auto belongs = [&](std::uintptr_t method) {
-        if (!method || (method & 7U)
-            || !sz_jvm_is_readable(method + layout_info.method_const_method, 8)) {
-            return false;
-        }
-        const auto const_method =
-                sz_jvm_load<std::uintptr_t>(method + layout_info.method_const_method);
-        return const_method && !(const_method & 7U)
-               && sz_jvm_is_readable(const_method + layout_info.const_method_constants, 8)
-               && sz_jvm_load<std::uintptr_t>(const_method + layout_info.const_method_constants)
-                          == pool;
-    };
-    const auto vtable = sz_jvm_load<std::uintptr_t>(klass);
-    const auto entry = sz_jvm_load<std::uintptr_t>(
-            vtable + layout_info.slot_method_array * sizeof(std::uintptr_t));
-    const auto found = sz_jvm_emulate_until(
-            entry, klass, 0,
-            [&](const sz_jvm_Registers& registers) -> std::optional<std::uintptr_t> {
-                for (const auto value : registers) {
-                    if (!value || (value & 7U) || value < 0x10000
-                        || !sz_jvm_is_readable(value, 8 + 8ULL * count)
-                        || sz_jvm_load<std::uint32_t>(value) != count) {
-                        continue;
-                    }
-                    if (belongs(sz_jvm_load<std::uintptr_t>(value + 8))
-                        && belongs(sz_jvm_load<std::uintptr_t>(value + 8ULL * count))) {
-                        return value;
-                    }
-                }
-                return std::nullopt;
-            });
-    if (!found) {
-        throw std::runtime_error("HotSpot method array was not produced by the Klass");
-    }
+    const auto array = method_array(klass, count);
 
     std::vector<sz_jvm_Method> result;
     result.reserve(count);
     for (std::size_t index = 0; index < count; ++index) {
-        const auto method = sz_jvm_load<std::uintptr_t>(*found + 8 + 8 * index);
-        if (!belongs(method)) {
+        const auto method = sz_jvm_load<std::uintptr_t>(array + 8 + 8 * index);
+        if (!sz_jvm_method_of(method, klass)) {
             throw std::runtime_error("method does not belong to the class constant pool");
         }
         const auto const_method =
                 sz_jvm_load<std::uintptr_t>(method + layout_info.method_const_method);
+        // A method installed by replace_method keeps its own pool, whose holder is this class.
+        const auto pool =
+                sz_jvm_load<std::uintptr_t>(const_method + layout_info.const_method_constants);
         sz_jvm_Method item;
         item.address = method;
         item.declaring_class = klass;

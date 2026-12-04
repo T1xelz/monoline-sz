@@ -49,6 +49,13 @@ struct sz_jvm_Method {
     [[nodiscard]] bool is_abstract() const noexcept;
 };
 
+// Where replace_method put the new Method* in place of the old one.
+struct sz_jvm_MethodReplacement {
+    std::size_t vtable_slots{};   // vtables of the holder and its subclasses
+    std::size_t itable_slots{};   // itables of the same classes
+    std::size_t cache_entries{};  // resolved ConstantPoolCache words of every loader
+};
+
 // Entry points of a method at the moment of reading. They change when the
 // method is compiled, deoptimized or, for natives, linked.
 struct sz_jvm_MethodEntries {
@@ -161,6 +168,15 @@ public:
                                             std::string_view descriptor = {},
                                             std::optional<bool> is_static = {}) const;
     [[nodiscard]] sz_jvm_MethodEntries method_entries(const sz_jvm_Method& method) const;
+    // Makes `replacement` (same name, descriptor and kind, from a linked carrier class) the
+    // method of old_method's class for every new call: its pool gets the class as holder,
+    // it takes the old method's idnum and vtable index, and replaces the old Method* in the
+    // class's method array, the vtables and itables of the class and its subclasses and the
+    // resolved pool caches of all loaded classes. Frames already running keep the old
+    // Method and its bytecode. Call with compilation locked, then drop compiled code.
+    // How it was measured and its limits: docs/live-method-swap.md.
+    sz_jvm_MethodReplacement replace_method(const sz_jvm_Method& old_method,
+                                            const sz_jvm_Method& replacement) const;
 
     [[nodiscard]] sz_jvm_Value read_static(std::string_view class_name, std::string_view field_name,
                                            std::string_view descriptor = {}) const;
@@ -220,6 +236,10 @@ private:
     [[nodiscard]] std::uint16_t decode_method_index(std::uint32_t decoder_rva,
                                                     std::uintptr_t method) const;
     [[nodiscard]] std::uintptr_t constant_pool(std::uintptr_t klass) const;
+    // Array<Method*> of `klass` holding `count` methods.
+    [[nodiscard]] std::uintptr_t method_array(std::uintptr_t klass, std::uint16_t count) const;
+    // Symbol* of a method's name; equal names share one Symbol.
+    [[nodiscard]] std::uintptr_t method_name_symbol(std::uintptr_t method) const;
     [[nodiscard]] std::string klass_name(std::uintptr_t klass) const;
     [[nodiscard]] std::string structural_class_name(std::uintptr_t klass) const;
     [[nodiscard]] std::string symbol(std::uintptr_t pool, std::uint16_t index) const;

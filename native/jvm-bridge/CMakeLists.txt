@@ -43,6 +43,7 @@ add_library(sz_jvm_bridge STATIC
     src/mappings.cpp
     src/members.cpp
     src/metadata.cpp
+    src/method_swap.cpp
     src/runtime.cpp)
 target_compile_features(sz_jvm_bridge PUBLIC cxx_std_20)
 target_include_directories(sz_jvm_bridge PUBLIC include)
