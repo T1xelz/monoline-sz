@@ -47,7 +47,7 @@ class MapCommand : Callable<Int> {
                 "variants" to inputs.variantRoot?.toAbsolutePath()?.normalize()?.toString(),
                 "extra" to inputs.extra.joinToString(";") { it.toAbsolutePath().toString() }.ifEmpty { null }),
         )
-        CodecTestWriter.write(out.resolve("codec_tests.json"), codecs, codecTests)
+        CodecTestWriter.write(out, codecs, codecTests)
         val failed = results.count { it !is ProcessorResult.Done } + checks.count { !it.ok }
         log.info(
             "{} classes, {} methods, {} fields; {} processor or detection problems -> {}",

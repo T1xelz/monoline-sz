@@ -1,0 +1,28 @@
+# Checks of docs/cpp-style.md that clang-tidy can enforce.
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  cppcoreguidelines-init-variables,
+  cppcoreguidelines-no-malloc,
+  cppcoreguidelines-owning-memory,
+  misc-unused-using-decls,
+  modernize-use-nodiscard,
+  modernize-use-override,
+  modernize-use-nullptr,
+  performance-*,
+  readability-braces-around-statements,
+  readability-else-after-return,
+  readability-identifier-naming,
+  readability-isolate-declaration,
+  readability-magic-numbers,
+  readability-function-size
+CheckOptions:
+  readability-identifier-naming.FunctionCase: lower_case
+  readability-identifier-naming.VariableCase: lower_case
+  readability-identifier-naming.MemberCase: lower_case
+  readability-identifier-naming.ParameterCase: lower_case
+  readability-identifier-naming.ConstexprVariableCase: lower_case
+  readability-identifier-naming.MacroDefinitionCase: UPPER_CASE
+  readability-function-size.LineThreshold: 80
+  readability-magic-numbers.IgnoredIntegerValues: '0;1;2;3;4;8;16;32;64;0xff'
