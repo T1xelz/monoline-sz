@@ -55,6 +55,18 @@ pub fn encode(
     remap: impl Fn(u16) -> Option<u16>,
     padding: usize,
 ) -> Result<Vec<u8>> {
+    Ok(encode_mapped(code, pool, format, linked, remap, padding)?.0)
+}
+
+/// [`encode`], with the offset in the result of each instruction of `code` and of its end.
+pub(crate) fn encode_mapped(
+    code: &[u8],
+    pool: &Pool,
+    format: &Format,
+    linked: Option<&Linked>,
+    remap: impl Fn(u16) -> Option<u16>,
+    padding: usize,
+) -> Result<(Vec<u8>, HashMap<usize, usize>)> {
     let encoder = Encoder::new(pool, format, linked);
     let mut custom = Output::default();
     let mut standard = Output::default();
@@ -71,6 +83,8 @@ pub fn encode(
         cursor = encoder.instruction(code, cursor, &remap, &mut custom, &mut standard)?;
     }
 
+    custom.start(code.len());
+    let starts = custom.starts.clone();
     let custom = custom.finish(code.len())?;
     let standard = standard.finish(code.len())?;
     let live = Live {
@@ -82,7 +96,7 @@ pub fn encode(
         back.code == standard,
         "encoded code does not translate back to the same instructions"
     );
-    Ok(custom)
+    Ok((custom, starts))
 }
 
 struct Encoder<'e> {

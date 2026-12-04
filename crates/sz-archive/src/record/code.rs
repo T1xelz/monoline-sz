@@ -107,7 +107,7 @@ pub(crate) fn attribute(payload: &[u8], pool: &Pool, format: &Format) -> Result<
     Ok(out)
 }
 
-fn exception_table(
+pub(crate) fn exception_table(
     payload: &[u8],
     cursor: &mut usize,
     positions: &Positions,
@@ -145,7 +145,7 @@ fn exception_table(
 // ---------------------------------------------------------------- translation
 
 /// Custom code offset → standard code offset. The code end maps too.
-pub(crate) struct Positions(Vec<Option<usize>>);
+pub(crate) struct Positions(pub(crate) Vec<Option<usize>>);
 
 impl Positions {
     pub fn get(&self, offset: usize) -> Option<usize> {

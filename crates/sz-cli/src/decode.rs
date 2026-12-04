@@ -141,12 +141,7 @@ pub fn run(arguments: &Arguments) -> Result<()> {
         Some(out) => out.clone(),
         None => Outputs::of(outputs::client(arguments.client, Some(&arguments.game))?).decode(),
     };
-    let jvm = arguments.game.join("win64/java/bin/server/jvm.dll");
-    let jvm_sha256 = crate::sha256_file(&jvm)?;
-
-    let tables = Tables::load(&arguments.data.join("jvm-tables.json"), &jvm_sha256)?;
-    let format = Format::load(&arguments.data.join("formats"), &jvm_sha256)?;
-    let cipher = Cipher::new(&tables.cipher)?;
+    let (jvm_sha256, tables, format, cipher) = load(&arguments.game, &arguments.data)?;
     let client = Client {
         tables,
         format,
@@ -349,6 +344,15 @@ impl Client {
         };
         Ok((variants, report))
     }
+}
+
+/// SHA-256 of the client's `jvm.dll`, and its saved tables, format and cipher.
+pub fn load(game: &Path, data: &Path) -> Result<(String, Tables, Format, Cipher)> {
+    let jvm_sha256 = crate::sha256_file(&game.join("win64/java/bin/server/jvm.dll"))?;
+    let tables = Tables::load(&data.join("jvm-tables.json"), &jvm_sha256)?;
+    let format = Format::load(&data.join("formats"), &jvm_sha256)?;
+    let cipher = Cipher::new(&tables.cipher)?;
+    Ok((jvm_sha256, tables, format, cipher))
 }
 
 /// Families among the names restored classes refer to.

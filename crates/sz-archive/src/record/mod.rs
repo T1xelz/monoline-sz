@@ -1,4 +1,4 @@
-//! Decrypted record → standard class file.
+//! Decrypted record → standard class file, and back ([`encode_class`]).
 //!
 //! The record is the class file in the game's own format: a custom constant pool,
 //! a custom header, scrambled counts and indices, custom opcodes. Everything that
@@ -15,6 +15,9 @@
 //! - `annotations.rs`: annotation attributes.
 //! - `runtime.rs`: code the game's interpreter runs, read from the live game.
 //! - `encode.rs`: standard code → code the game's interpreter runs.
+//! - `encode_class.rs`: standard class file → encrypted record.
+//! - `encode_pool.rs`: the constant pool of an encoded record.
+//! - `encode_attributes.rs`: attributes and `Code` of an encoded record.
 //! - `format.rs`: the format description.
 //! - `formula.rs`: formulas of the format description.
 
@@ -31,6 +34,9 @@ mod annotations;
 mod attributes;
 mod code;
 pub mod encode;
+mod encode_attributes;
+mod encode_class;
+mod encode_pool;
 pub mod format;
 mod formula;
 mod pool;
@@ -42,6 +48,7 @@ use crate::cipher::{RECORD_MAGIC, Record};
 use crate::tables::Tables;
 use crate::{Error, Result};
 
+pub use encode_class::{Encoded, encode_class};
 pub use format::Format;
 pub use pool::Pool;
 

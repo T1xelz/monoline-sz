@@ -34,6 +34,16 @@ impl Formula {
         u32::try_from(self.apply(u64::from(word), 32)).expect("masked to 32 bits")
     }
 
+    /// The word that [`Formula::apply16`] turns into `value`.
+    pub fn invert16(&self, value: u16) -> u16 {
+        u16::try_from(self.invert(u64::from(value), 16)).expect("masked to 16 bits")
+    }
+
+    /// The word that [`Formula::apply32`] turns into `value`.
+    pub fn invert32(&self, value: u32) -> u32 {
+        u32::try_from(self.invert(u64::from(value), 32)).expect("masked to 32 bits")
+    }
+
     fn apply(&self, word: u64, bits: u32) -> u64 {
         let mask = (1u64 << bits) - 1;
 
@@ -48,6 +58,29 @@ impl Formula {
                 Operation::Lanes { width, low, high } => {
                     let low = low.apply(word & ((1 << width) - 1), *width);
                     let high = high.apply(word >> width, bits - width);
+                    low | high << width
+                }
+            };
+
+            result & mask
+        })
+    }
+
+    /// Every operation undone, right to left.
+    fn invert(&self, value: u64, bits: u32) -> u64 {
+        let mask = (1u64 << bits) - 1;
+
+        self.0.iter().rev().fold(value & mask, |value, operation| {
+            let result = match operation {
+                Operation::Add(constant) => value.wrapping_sub(*constant),
+                Operation::Sub(constant) => value.wrapping_add(*constant),
+                Operation::ReverseSub(constant) => constant.wrapping_sub(value),
+                Operation::Xor(constant) => value ^ constant,
+                Operation::RotateLeft(amount) => (value >> amount) | (value << (bits - amount)),
+
+                Operation::Lanes { width, low, high } => {
+                    let low = low.invert(value & ((1 << width) - 1), *width);
+                    let high = high.invert(value >> width, bits - width);
                     low | high << width
                 }
             };
@@ -162,6 +195,25 @@ mod tests {
             let word = u32::from(a.rotate_left(4));
             let expected = ((word + 0x0a48) & 0xfff) | ((((word >> 12) ^ 0xb) << 12) & 0xffff);
             assert_eq!(u32::from(formula.apply16(a)), expected);
+        }
+    }
+
+    #[test]
+    fn invert_undoes_apply() {
+        for text in [
+            "rotl 10, xor 0x460, sub 0x102c",
+            "add 0xade, lanes 11 (xor 0x10d | rsub 0xb)",
+            "rotl 4, lanes 12 (add 0xa48 | xor 0xb)",
+        ] {
+            let formula = Formula::parse(text).unwrap();
+            for value in [0u16, 1, 0x0fff, 0x8000, 0xf5b8, 0xffff] {
+                assert_eq!(formula.apply16(formula.invert16(value)), value, "{text}");
+            }
+        }
+
+        let formula = Formula::parse("rotl 17, xor 0xe61cc884, add 0xee274c56").unwrap();
+        for value in [0u32, 1, 0x8000_0000, 0xdead_beef, u32::MAX] {
+            assert_eq!(formula.apply32(formula.invert32(value)), value);
         }
     }
 

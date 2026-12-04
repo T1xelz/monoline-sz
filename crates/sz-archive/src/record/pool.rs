@@ -26,7 +26,7 @@ pub const INTERFACE_METHOD: u8 = 11;
 pub const NAME_AND_TYPE: u8 = 12;
 
 #[derive(Debug, Clone)]
-enum Entry {
+pub(crate) enum Entry {
     /// Index 0, and the slot after a Long or Double.
     Empty,
     Utf8(Vec<u8>),
@@ -50,7 +50,7 @@ impl Entry {
 }
 
 /// The decoded pool, for checking the indices the rest of the class uses.
-pub struct Pool(Vec<Entry>);
+pub struct Pool(pub(crate) Vec<Entry>);
 
 impl Pool {
     /// A pool in the standard class-file encoding, count included.
@@ -81,7 +81,7 @@ impl Pool {
     }
 
     /// A pool at the start of `encoded`, and its length in bytes.
-    fn parse_prefix(encoded: &[u8]) -> Result<(Self, usize)> {
+    pub(crate) fn parse_prefix(encoded: &[u8]) -> Result<(Self, usize)> {
         let short = || Error::Record("constant pool is cut short".to_owned());
         let word = |at: usize| {
             encoded
@@ -112,6 +112,13 @@ impl Pool {
                 STRING => (Entry::String(word(cursor)?), 2),
                 FIELD | METHOD | INTERFACE_METHOD | NAME_AND_TYPE => {
                     (Entry::Pair(tag, word(cursor)?, word(cursor + 2)?), 4)
+                }
+                // Method handle, method type, dynamic and invokedynamic constants.
+                15..=18 => {
+                    return Err(Error::Record(format!(
+                        "constant pool entry {} has tag {tag}: invokedynamic is not supported",
+                        entries.len()
+                    )));
                 }
                 _ => {
                     return Err(Error::Record(format!(
@@ -363,22 +370,7 @@ fn read_entry(
 /// Utf8: a little-endian length word through a formula and two bit fixups, then the bytes.
 fn read_utf8(stream: &mut Stream, format: &Format, encoded: &mut Vec<u8>) -> Result<Entry> {
     let word = stream.take(2)?;
-    let mut length = i32::from(
-        format
-            .pool
-            .utf8_length
-            .apply16(u16::from_le_bytes([word[0], word[1]])),
-    );
-
-    // Fixups of the game's parser that a formula cannot express.
-    if length & 0x200 == 0 {
-        length -= 0x400;
-    }
-    ensure!(length >= 0, "Utf8 entry has a negative length {length}");
-    length ^= (length & 0x4000) << 1;
-
-    let length = u16::try_from(length)
-        .map_err(|_| crate::Error::Record(format!("Utf8 length {length} is too large")))?;
+    let length = utf8_length(format, u16::from_le_bytes([word[0], word[1]]))?;
     let mut value = Vec::with_capacity(usize::from(length));
     stream.take_into(usize::from(length), &mut value)?;
 
@@ -388,8 +380,23 @@ fn read_utf8(stream: &mut Stream, format: &Format, encoded: &mut Vec<u8>) -> Res
     Ok(Entry::Utf8(value))
 }
 
+/// The length a Utf8 length word stands for.
+pub(crate) fn utf8_length(format: &Format, word: u16) -> Result<u16> {
+    let mut length = i32::from(format.pool.utf8_length.apply16(word));
+
+    // Fixups of the game's parser that a formula cannot express.
+    if length & 0x200 == 0 {
+        length -= 0x400;
+    }
+    ensure!(length >= 0, "Utf8 entry has a negative length {length}");
+    length ^= (length & 0x4000) << 1;
+
+    u16::try_from(length)
+        .map_err(|_| crate::Error::Record(format!("Utf8 length {length} is too large")))
+}
+
 /// Every index an entry holds must point at an entry of the right tag.
-fn check_references(pool: &Pool) -> Result<()> {
+pub(crate) fn check_references(pool: &Pool) -> Result<()> {
     for entry in &pool.0[1..] {
         match *entry {
             Entry::Class(name) | Entry::String(name) => pool.check(name, UTF8)?,

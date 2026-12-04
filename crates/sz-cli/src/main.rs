@@ -5,6 +5,7 @@
 
 mod decode;
 mod deobfuscate;
+mod encode;
 mod live;
 mod outputs;
 mod patch;
@@ -38,6 +39,9 @@ enum Command {
 
     /// Restore the client's classes into standard jars.
     Decode(decode::Arguments),
+
+    /// Encode standard class files as records the game's protected loader reads.
+    Encode(encode::Arguments),
 
     /// Step 2: fix and deobfuscate the jars of sz decode.
     Deobfuscate(deobfuscate::Arguments),
@@ -119,6 +123,7 @@ fn main() -> Result<()> {
             })
         }
         Command::Decode(arguments) => decode::run(&arguments),
+        Command::Encode(arguments) => encode::run(&arguments),
         Command::Deobfuscate(arguments) => deobfuscate::run(&arguments),
         Command::Remap(arguments) => remap::run(&arguments),
         Command::Tables(command) => tables::run(&command),
