@@ -5,6 +5,8 @@
 //! <out>/variants/<n>.jar   variant n of every family, with strings.dat
 //! <out>/libs.jar           libraries of the game
 //! <out>/jdk.jar            the game's JDK classes (lib/modules)
+//! <out>/preload-classes.txt  names of every class of the client, from the
+//!                          encrypted index in classes.jar (see sz_archive::preload)
 //! <out>/report.json        counts, every record that did not restore with the reason,
 //!                          and size and time of the client files read
 //! ```
@@ -24,7 +26,7 @@ use serde::Serialize;
 use sz_archive::container::is_record_name;
 use sz_archive::families::{self, Family, VARIANTS};
 use sz_archive::record::restore;
-use sz_archive::{Cipher, Container, Format, Tables};
+use sz_archive::{Cipher, Container, Format, Tables, preload};
 use sz_process::Client as GameClient;
 
 use crate::outputs::{self, Outputs};
@@ -83,6 +85,14 @@ struct Report {
     inputs: BTreeMap<String, Input>,
     archives: BTreeMap<String, ArchiveReport>,
     families: FamilyReport,
+    /// The preload class index, when it was found and opened.
+    preload: Option<PreloadReport>,
+}
+
+#[derive(Serialize)]
+struct PreloadReport {
+    entry: String,
+    classes: usize,
 }
 
 /// Size and modification time (Unix seconds) of a client file.
@@ -164,6 +174,7 @@ pub fn run(arguments: &Arguments) -> Result<()> {
         }
     }
 
+    let preload = preload(&container, &mut decoded, &out)?;
     write_jar(&out.join("classes.jar"), &decoded)?;
     let strings = decoded.resources.get("strings.dat").cloned();
     for (number, classes) in variants.into_iter().enumerate() {
@@ -195,6 +206,7 @@ pub fn run(arguments: &Arguments) -> Result<()> {
         inputs,
         archives,
         families: family_report,
+        preload,
     };
     print_summary(&report);
 
@@ -361,6 +373,36 @@ impl Decoded {
     }
 }
 
+/// Open the preload class index: the record among the failed ones that the
+/// key of the game's reader class opens. Written as `preload-classes.txt`.
+fn preload(
+    container: &Container,
+    decoded: &mut Decoded,
+    out: &Path,
+) -> Result<Option<PreloadReport>> {
+    let keys = preload::keys(decoded.classes.values().map(Vec::as_slice));
+    let mut found = None;
+    for entry in decoded.failures.keys() {
+        let data = container.read(entry)?;
+        if let Some(text) = keys.iter().find_map(|key| preload::decrypt(key, &data)) {
+            found = Some((entry.clone(), text));
+            break;
+        }
+    }
+    let Some((entry, text)) = found else {
+        return Ok(None);
+    };
+
+    let path = out.join("preload-classes.txt");
+    fs::write(&path, &text).with_context(|| format!("cannot write {}", path.display()))?;
+    decoded.failures.remove(&entry);
+    let classes = text
+        .split(|&byte| byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .count();
+    Ok(Some(PreloadReport { entry, classes }))
+}
+
 // ---------------------------------------------------------------- output
 
 /// Write classes and resources into a jar.
@@ -385,6 +427,14 @@ fn print_summary(report: &Report) {
             counts.resources,
             counts.failures.len()
         );
+    }
+
+    match &report.preload {
+        Some(preload) => println!(
+            "preload class index: {}, {} classes",
+            preload.entry, preload.classes
+        ),
+        None => println!("preload class index: not found"),
     }
 
     let families = &report.families;

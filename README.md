@@ -89,7 +89,7 @@ cargo build --release
 ```
 out/<клиент>/
   static/                из файлов игры
-    decode/                расшифрованные .jar
+    decode/                расшифрованные .jar, preload-classes.txt (имена всех классов)
     deobfuscate/           классы без обфускации  ← код игры читать здесь
   runtime/               из запущенной игры
     input/ deobfuscate/    сборка build --runtime
