@@ -58,8 +58,9 @@ if(EXISTS "${SZ_JVM_MAPPINGS_DIR}/mappings.hpp" AND EXISTS "${SZ_JVM_MAPPINGS_DI
     add_library(sz_jvm_game INTERFACE)
     target_include_directories(sz_jvm_game INTERFACE "${SZ_JVM_MAPPINGS_DIR}")
     target_link_libraries(sz_jvm_game INTERFACE sz_jvm_bridge)
+    add_subdirectory(probe)
 else()
-    message(STATUS "No mappings in ${SZ_JVM_MAPPINGS_DIR}: run 'sz remap'; game tests skipped")
+    message(STATUS "No mappings in ${SZ_JVM_MAPPINGS_DIR}: run 'sz remap'; probe and game tests skipped")
 endif()
 
 # ---- tests: no game needed

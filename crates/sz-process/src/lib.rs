@@ -7,16 +7,19 @@
 //! - [`Process`]: the whole address space of a running process, read only:
 //!   bytes at any address, memory regions, thread environment blocks.
 //! - [`Writer`]: writing to a running process, opened apart from reading.
+//! - [`load_library`]: loading our own DLL into a running process.
 //! - [`Client`]: which version of the game a folder or a process is.
 
 pub mod client;
 pub mod dump;
 pub mod live;
+mod load;
 mod write;
 
 pub use client::Client;
 pub use dump::{Dump, Section};
 pub use live::{LiveModule, Process, Region};
+pub use load::load_library;
 pub use write::Writer;
 
 /// Bytes of `jvm.dll` by offset from its start (relative virtual address).

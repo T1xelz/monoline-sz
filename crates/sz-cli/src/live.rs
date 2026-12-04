@@ -1,4 +1,4 @@
-//! `sz live`: read the running game. Only `patch --apply` and `restore` write to it.
+//! `sz live`: read the running game. Only `patch --apply`, `restore` and `load` change it.
 
 use std::path::PathBuf;
 
@@ -90,6 +90,20 @@ pub enum Command {
 
     /// Take a patch back, from the backup sz live patch --apply saved.
     Restore(patch::Restore),
+
+    /// Load our own DLL into the game (the jvm-bridge probe) and wait until it has started.
+    Load {
+        #[command(flatten)]
+        game: Game,
+
+        /// The DLL. The game gets a copy with the time in its name, next to
+        /// it: the build itself stays free to rebuild, and every run loads anew.
+        dll: PathBuf,
+
+        /// Seconds to wait for the DLL to start.
+        #[arg(long, default_value_t = 60)]
+        timeout: u64,
+    },
 
     /// A Java object: its class and field values; strings and arrays too.
     Object {
@@ -206,7 +220,52 @@ pub fn run(command: &Command) -> Result<()> {
         Command::Show(arguments) => show::run(arguments),
         Command::Patch(arguments) => patch::run(arguments),
         Command::Restore(arguments) => patch::restore(arguments),
+        Command::Load { game, dll, timeout } => load(game, dll, *timeout),
     }
+}
+
+fn load(game: &Game, dll: &std::path::Path, timeout: u64) -> Result<()> {
+    let process = game.process()?;
+    let copy = loaded_copy(dll)?;
+    let name = copy
+        .file_name()
+        .context("the DLL path has no file name")?
+        .to_string_lossy()
+        .into_owned();
+
+    sz_process::load_library(
+        process.pid(),
+        &copy,
+        std::time::Duration::from_secs(timeout),
+    )?;
+    let module = process.module(&name).with_context(|| {
+        format!(
+            "{name} did not load: it or one of its imports is missing, or DllMain returned false"
+        )
+    })?;
+    println!(
+        "{name} loaded at {:#x} in process {}",
+        module.base(),
+        process.pid()
+    );
+    Ok(())
+}
+
+/// `<folder>/<stem>-<seconds since 1970>.dll`, a copy of `dll`: Windows keeps a
+/// loaded DLL locked, and loads a name it already has only once.
+fn loaded_copy(dll: &std::path::Path) -> Result<PathBuf> {
+    let dll = std::path::absolute(dll)?;
+    let stem = dll
+        .file_stem()
+        .with_context(|| format!("{} has no file name", dll.display()))?
+        .to_string_lossy();
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    let copy = dll.with_file_name(format!("{stem}-{seconds}.dll"));
+    std::fs::copy(&dll, &copy)
+        .with_context(|| format!("cannot copy {} to {}", dll.display(), copy.display()))?;
+    Ok(copy)
 }
 
 fn dump(game: &Game, output: &std::path::Path, patterns: &[String], all: bool) -> Result<()> {
@@ -479,11 +538,15 @@ impl Game {
         Ok(Outputs::of(client))
     }
 
-    fn open(&self, rediscover: bool) -> Result<Opened> {
-        let process = match self.pid {
+    fn process(&self) -> Result<Process> {
+        Ok(match self.pid {
             Some(pid) => Process::open(pid)?,
             None => Process::find(&self.process)?,
-        };
+        })
+    }
+
+    fn open(&self, rediscover: bool) -> Result<Opened> {
+        let process = self.process()?;
         let module = process.module("jvm.dll")?;
         let jvm_sha256 = crate::sha256_file(&module.path)?;
         eprintln!("process {}, jvm.dll {jvm_sha256}", process.pid());
