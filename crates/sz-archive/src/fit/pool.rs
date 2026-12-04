@@ -66,6 +66,8 @@ pub struct FittedFields {
     pub swap_observations: usize,
     pub attribute_name: Fitted,
     pub attribute_length: Fitted,
+    pub multi_classes: usize,
+    pub multi_fields: usize,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize)]
@@ -274,7 +276,7 @@ fn fit_fields(records: &[(Walk, Vec<Change>)], problems: &mut Vec<String>) -> Fi
         problems.push("field swaps disagree between observations".into());
         swap = None;
     }
-    FittedFields {
+    let mut fitted = FittedFields {
         count: fit_one(&counts, 16),
         attributes: fit_one(&attributes, 16),
         descriptor: fit_one(&descriptor, 16),
@@ -284,6 +286,60 @@ fn fit_fields(records: &[(Walk, Vec<Change>)], problems: &mut Vec<String>) -> Fi
         swap_observations,
         attribute_name: fit_one(&attribute_names, 16),
         attribute_length: fit_one(&attribute_lengths, 32),
+        multi_classes: 0,
+        multi_fields: 0,
+    };
+    extend_fields(records, &mut fitted, access, attribute_lengths);
+    fitted
+}
+
+fn extend_fields(
+    records: &[(Walk, Vec<Change>)],
+    fitted: &mut FittedFields,
+    mut access: Vec<(u64, u64)>,
+    mut lengths: Vec<(u64, u64)>,
+) {
+    let (Some(count), Some(attributes), Some(descriptor), Some(name)) = (
+        &fitted.count.chain,
+        &fitted.attributes.chain,
+        &fitted.descriptor.chain,
+        &fitted.name.chain,
+    ) else {
+        return;
+    };
+    for (walk, _) in records {
+        let Some(matched) = walk
+            .class
+            .fields
+            .as_ref()
+            .and_then(|fields| fields.multiple.as_ref())
+            .and_then(|fields| {
+                fields.match_all(
+                    count,
+                    attributes,
+                    descriptor,
+                    name,
+                    fitted.attribute_name.chain.as_ref(),
+                )
+            })
+        else {
+            continue;
+        };
+        fitted.multi_classes += 1;
+        fitted.multi_fields += matched.len();
+        for field in matched {
+            access.push((u64::from(field.access.0), u64::from(field.access.1)));
+            lengths.extend(
+                field
+                    .lengths
+                    .into_iter()
+                    .map(|(raw, value)| (u64::from(raw), u64::from(value))),
+            );
+        }
+    }
+    if fitted.multi_fields > 0 {
+        fitted.access = fit_one_masked(&access, 16, u64::from(FIELD_FLAGS));
+        fitted.attribute_length = fit_one(&lengths, 32);
     }
 }
 
