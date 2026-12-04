@@ -142,10 +142,13 @@ impl Reader<'_, '_> {
                     );
                 } else {
                     let name = at32(&header, layout.mirror_name);
+                    // Java caches the name on the first getName(); a class
+                    // nobody asked yet has none, and is left out of the list.
+                    // shortcut: such classes cannot be found by name, read the
+                    // Klass name symbol if one of them is ever needed.
                     if name == 0 {
-                        return Err(Error::Classes(format!(
-                            "no cached name for Klass at {address:#x}"
-                        )));
+                        address = at64(&klass, layout.klass_next);
+                        continue;
                     }
                     let (name, classes) = self.string(self.narrow(name))?;
                     if classes != loader_class.string_classes {
