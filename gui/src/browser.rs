@@ -11,6 +11,7 @@ enum View {
     Statics,
     Bytecode,
     Java,
+    Changes,
 }
 
 pub enum Action {
@@ -18,6 +19,11 @@ pub enum Action {
     Preview { kind: &'static str, method: Option<(String, String)> },
     Object(String),
     Help,
+    PickPatch,
+    ClearPatch,
+    PlanPatch { source: String, method: Option<(String, String)> },
+    ApplyPatch(String),
+    RestorePatch(String),
 }
 
 #[derive(Default)]
@@ -25,6 +31,8 @@ pub struct Browser {
     view: View,
     method: Option<(String, String)>,
     filter: String,
+    patch_source: String,
+    patch_method: Option<(String, String)>,
 }
 
 impl Browser {
@@ -47,9 +55,14 @@ impl Browser {
             ui.selectable_value(&mut self.view, View::Statics, "Статики");
             ui.selectable_value(&mut self.view, View::Bytecode, "Байткод");
             ui.selectable_value(&mut self.view, View::Java, "Java");
+            ui.selectable_value(&mut self.view, View::Changes, "Изменения");
         });
         match self.view {
             View::Members => action = self.members(ui, info, serve.busy()),
+            View::Changes => {
+                action = egui::ScrollArea::vertical().id_salt("class_changes")
+                    .auto_shrink([false, false]).show(ui, |ui| self.changes(ui, info, serve)).inner;
+            }
             View::Statics => {
                 ui.label(RichText::new("Текущие значения из памяти игры. Обновление выполняется по запросу.").weak());
                 if ui.add_enabled(!serve.busy(), egui::Button::new("Обновить значения")).clicked() {
@@ -111,6 +124,122 @@ impl Browser {
                         _ => { ui.label("Нажмите кнопку выше, чтобы получить код."); }
                     }
                 }
+            }
+        }
+        action
+    }
+
+    pub fn patch_source(&self) -> &str {
+        &self.patch_source
+    }
+
+    pub fn set_patch_source(&mut self, path: String) {
+        self.patch_source = path;
+        self.view = View::Changes;
+    }
+
+    fn changes(&mut self, ui: &mut egui::Ui, info: &ClassInfo, serve: &Serve) -> Option<Action> {
+        let mut action = None;
+        let mut changed = false;
+        ui.label("Выберите отредактированный .class, проверьте план и примените готовые изменения.");
+        ui.label(RichText::new("Поддерживаются тела интерпретируемых методов в пределах текущего размера и пула констант. Резервная копия создаётся автоматически.").weak());
+        ui.horizontal(|ui| {
+            changed = ui.add_enabled(!serve.busy(), egui::TextEdit::singleline(&mut self.patch_source)
+                .hint_text("Путь к .class").desired_width(ui.available_width() - 160.0)).changed();
+            if ui.add_enabled(!serve.busy(), egui::Button::new("Выбрать .class…")).clicked() {
+                action = Some(Action::PickPatch);
+            }
+        });
+        let previous_method = self.patch_method.clone();
+        ui.add_enabled_ui(!serve.busy(), |ui| {
+            egui::ComboBox::from_id_salt("patch_method")
+                .selected_text(self.patch_method.as_ref().map(|(name, descriptor)| format!("{name}{descriptor}")).unwrap_or_else(|| "Весь класс".into()))
+                .width(ui.available_width().min(500.0))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.patch_method, None, "Весь класс");
+                    for method in &info.methods {
+                        ui.selectable_value(&mut self.patch_method, Some((method.name.clone(), method.descriptor.clone())), format!("{}{}", method.name, method.descriptor));
+                    }
+                });
+        });
+        changed |= previous_method != self.patch_method;
+        if changed {
+            action = Some(Action::ClearPatch);
+        }
+        if ui.add_enabled(!serve.busy() && !self.patch_source.trim().is_empty(), egui::Button::new("Проверить изменения")).clicked() {
+            action = Some(Action::PlanPatch { source: self.patch_source.clone(), method: self.patch_method.clone() });
+        }
+        if serve.patch_loading() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Сравнение класса и проверка байткода…");
+            });
+        }
+        if serve.patch_writing() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Применение или восстановление с проверкой памяти…");
+            });
+        }
+        let selected = self.patch_method.as_ref();
+        if !changed {
+            match serve.patch_for(&info.name.replace('.', "/"), &self.patch_source,
+                selected.map(|method| method.0.as_str()), selected.map(|method| method.1.as_str())) {
+                Some(Ok(plan)) => {
+                    if let Some(error) = &plan.verification_error {
+                        ui.colored_label(Color32::LIGHT_RED, error);
+                    }
+                    if !plan.verification.is_null() {
+                        ui.label(format!("ASM: {} · HotSpot: {}",
+                            plan.verification["asm"].as_str().unwrap_or("—"),
+                            plan.verification["hotspot"].as_str().unwrap_or("—")));
+                    }
+                    egui::ScrollArea::vertical().id_salt("patch_methods").max_height(220.0).show(ui, |ui| {
+                        egui::Grid::new("patch_methods_grid").striped(true).show(ui, |ui| {
+                            for method in &plan.methods {
+                                let label = match method.status.as_str() {
+                                    "ready" => "Готов",
+                                    "blocked" => "Несовместим",
+                                    "unchanged" => "Без изменений",
+                                    other => other,
+                                };
+                                ui.label(label);
+                                ui.monospace(format!("{}{}", method.method, method.descriptor));
+                                ui.label(method.reason.clone().unwrap_or_else(|| match (method.core_length, method.old_length) {
+                                    (Some(core), Some(old)) => format!("{core} / {old} байт"),
+                                    _ => String::new(),
+                                }));
+                                ui.end_row();
+                            }
+                        });
+                    });
+                    if let Some(token) = &plan.token {
+                        if ui.add_enabled(plan.ready && !serve.busy(), egui::Button::new("Применить проверенный план")).clicked() {
+                            action = Some(Action::ApplyPatch(token.clone()));
+                        }
+                    } else if plan.ready && !plan.methods.iter().any(|method| method.status == "ready") {
+                        ui.label("Изменений для применения нет.");
+                    }
+                }
+                Some(Err(error)) => { ui.colored_label(Color32::LIGHT_RED, error); }
+                None => {}
+            }
+        }
+        if let Some(result) = serve.patch_result() {
+            match result {
+                Ok(result) => {
+                    ui.label(format!("Последняя операция — {}: методов {}, проверка {}.",
+                        if result.restored { "Восстановлено" } else if result.applied { "Применено" } else { "Нет изменений" },
+                        result.changed, if result.verified { "пройдена" } else { "не пройдена" }));
+                }
+                Err(error) => { ui.colored_label(Color32::LIGHT_RED, error); }
+            }
+        }
+        if let Some(backup) = serve.patch_backup() {
+            ui.separator();
+            ui.label(format!("Последняя резервная копия: {backup}"));
+            if ui.add_enabled(!serve.busy(), egui::Button::new("Восстановить последнюю копию")).clicked() {
+                action = Some(Action::RestorePatch(backup.to_string()));
             }
         }
         action

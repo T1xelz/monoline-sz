@@ -82,6 +82,7 @@ struct App {
     object_limit: u32,
     dialog: Option<Job>,
     pending_dump: Option<(Vec<String>, bool)>,
+    pending_patch: Option<String>,
     notice: Option<String>,
     dump_folder: bool,
 }
@@ -106,6 +107,7 @@ impl App {
             object_limit: 50,
             dialog: None,
             pending_dump: None,
+            pending_patch: None,
             notice: None,
             dump_folder: false,
         };
@@ -138,10 +140,18 @@ impl App {
         if self.dialog.as_ref().is_some_and(|job| !job.running()) {
             let job = self.dialog.take().unwrap();
             let output = job.lines().join("\n");
+            let patch_target = self.pending_patch.take();
             match serde_json::from_str::<Option<String>>(output.trim()) {
                 Ok(Some(path)) if job.exit_code() == Some(0) => {
-                    self.dump_output = path;
-                    if let Some((names, all)) = self.pending_dump.take() {
+                    if let Some(name) = patch_target {
+                        if self.selected.as_deref() == Some(name.as_str()) {
+                            self.browser.set_patch_source(path);
+                            if let Some(serve) = &mut self.serve {
+                                serve.clear_patch();
+                            }
+                        }
+                    } else if let Some((names, all)) = self.pending_dump.take() {
+                        self.dump_output = path;
                         if let Some(serve) = &mut self.serve {
                             serve.dump(names, all, &self.dump_output);
                         }
@@ -152,7 +162,7 @@ impl App {
                 }
                 _ => {
                     self.pending_dump = None;
-                    self.notice = Some(format!("Сохранение не началось: {output}"));
+                    self.notice = Some(format!("Не удалось выбрать файл: {output}"));
                 }
             }
         }
@@ -175,11 +185,31 @@ impl App {
         let script = self.root.join("gui").join("select-output.ps1");
         self.notice = None;
         self.pending_dump = Some((names, all));
+        self.pending_patch = None;
         self.dialog = Some(Job::start(&self.root, "powershell", &[
             "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File",
             &script.display().to_string(),
             "-Mode", if folder { "Folder" } else { "Archive" },
             "-InitialPath", &self.dump_output,
+        ]));
+    }
+
+    fn choose_patch(&mut self, name: String) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let script = self.root.join("gui").join("select-output.ps1");
+        let initial = if self.browser.patch_source().is_empty() {
+            self.root.join("out").display().to_string()
+        } else {
+            self.browser.patch_source().to_string()
+        };
+        self.notice = None;
+        self.pending_dump = None;
+        self.pending_patch = Some(name);
+        self.dialog = Some(Job::start(&self.root, "powershell", &[
+            "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File",
+            &script.display().to_string(), "-Mode", "OpenClass", "-InitialPath", &initial,
         ]));
     }
 
@@ -224,7 +254,7 @@ impl App {
             ui.strong("Что важно знать");
             ui.label("Поддерживаются классы до Java 9 включительно. Не каждый сторонний JAR подходит для преобразования.");
             ui.label("Конвертация создаёт архив. Она сама не подключает его к игре и не заменяет уже загруженный класс.");
-            ui.label("Вкладки «Байткод» и «Java» сейчас предназначены для просмотра. Применение правок на лету и откат пока не реализованы.");
+            ui.label("Во вкладке «Изменения» выберите готовый .class, проверьте план, примените совместимые тела методов и при необходимости восстановите копию.");
             if ui.button("Подробнее об ограничениях и live-правках (.md)").clicked() {
                 self.open_document("class-repairing/docs/limitations.md");
             }
@@ -356,6 +386,7 @@ impl App {
         }
         // The panels only read; requests go out after drawing, when nothing borrows `serve`.
         let mut clicked: Option<String> = None;
+        let mut pick_patch = None;
         let mut refresh = false;
         let mut dump: Option<(Vec<String>, bool)> = None;
         let mut open_output = None;
@@ -414,7 +445,11 @@ impl App {
                 }
             });
             if self.dialog.is_some() {
-                ui.label("Выберите место сохранения в открытом диалоге Windows.");
+                ui.label(if self.pending_patch.is_some() {
+                    "Выберите изменённый .class в открытом диалоге Windows."
+                } else {
+                    "Выберите место сохранения в открытом диалоге Windows."
+                });
             }
             if let Some((done, total)) = serve.dump_progress() {
                 ui.add(egui::ProgressBar::new(if total > 0 { done as f32 / total as f32 } else { 0.0 }).show_percentage());
@@ -477,10 +512,22 @@ impl App {
                     self.object_open = true;
                 }
                 browser::Action::Help => self.tab = Tab::Help,
+                browser::Action::PickPatch => pick_patch = self.selected.clone(),
+                browser::Action::ClearPatch => serve.clear_patch(),
+                browser::Action::PlanPatch { source, method } => {
+                    if let Some(name) = &self.selected {
+                        serve.request_patch_plan(name, &source, method.as_ref().map(|m| m.0.as_str()), method.as_ref().map(|m| m.1.as_str()));
+                    }
+                }
+                browser::Action::ApplyPatch(token) => serve.request_patch_apply(&token),
+                browser::Action::RestorePatch(backup) => serve.request_patch_restore(&backup),
             }
         }
         if let Some((names, all)) = dump {
             self.choose_dump(names, all, self.dump_folder);
+        }
+        if let Some(name) = pick_patch {
+            self.choose_patch(name);
         }
         if let Some(output) = open_output {
             self.open_result(&output);

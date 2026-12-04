@@ -14,7 +14,9 @@ from .live_classfile import _LivePool, dump_live_class
 from .live_patch import M_CODE, _open_writer, _write_at, encode_body, reference_operand
 from szdeob import config, java_tools
 from szdeob.decoder.restore_class import SWITCHES, translate_code
-from szdeob.encoder import _parse_class
+from szdeob.encoder import (
+    _encode_simple_bytecode, _parse_class, _relocate_simple_code_metadata, _remap_stack_map_payload,
+)
 from szdeob.runtime import winapi as w
 
 BACKUPS = Path(__file__).resolve().parents[1] / "out" / "patches"
@@ -131,6 +133,39 @@ def select_class(rt, name, loader=None):
     return candidates[0]
 
 
+def check_code_metadata(source, target, pool, mapping, padding):
+    """Allow existing tables only when the encoded edit preserves their exact bytes."""
+    stack_maps = [entry for entry in source[8] if entry[1] == b"StackMapTable"]
+    if len(stack_maps) > 1:
+        raise ValueError("duplicate StackMapTable attributes")
+    source_stack_map = stack_maps[0][2] if stack_maps else b""
+    if (not source[7] and not target.handlers
+            and source_stack_map in (b"", b"\0\0") and target.stack_map in (b"", b"\0\0")):
+        return
+    encoded, positions = _encode_simple_bytecode(source[6], pool, mapping)
+    # shortcut: the encoder returns normalized BCIs; reject ldc widening until it exposes source BCIs.
+    if len(translate_code(encoded, pool)[0]) != len(source[6]):
+        raise ValueError("code metadata relocation does not support widened ldc instructions")
+    positions = {offset: protected + padding for offset, protected in positions.items()}
+
+    def mapped_index(index):
+        if index not in mapping:
+            raise ValueError(f"unmapped metadata constant-pool entry #{index}")
+        return mapping[index]
+
+    handlers = [(start, end, handler, mapped_index(catch) if catch else 0)
+                for start, end, handler, catch in source[7]]
+    remapped_maps = [(index, name, _remap_stack_map_payload(payload, mapped_index))
+                     for index, name, payload in stack_maps]
+    handlers, relocated_maps = _relocate_simple_code_metadata(
+        handlers, remapped_maps, positions, len(source[6]))
+    if tuple(handlers) != target.handlers:
+        raise ValueError("changed method would alter live exception handlers")
+    relocated_map = relocated_maps[0][2] if relocated_maps else b"\0\0"
+    if relocated_map != (target.stack_map or b"\0\0"):
+        raise ValueError("changed method would alter live stack maps")
+
+
 def plan_patch(rt, name, data, method=None, descriptor=None, loader=None):
     if rt.layout.jvm_sha256 != config.SUPPORTED_JVM_SHA256:
         raise ValueError("this JVM build has no supported live bytecode encoder")
@@ -183,11 +218,6 @@ def plan_patch(rt, name, data, method=None, descriptor=None, loader=None):
             old = translate_code(target.runtime_code, pool, reference_index=decode)[0]
             if decoded.lstrip(b"\0") == old.lstrip(b"\0"):
                 continue
-            if new[7] or target.handlers or target.stack_map not in (b"", b"\0\0"):
-                raise ValueError("changed method has exception handlers or live stack maps")
-            if any(name == b"StackMapTable" and payload != b"\0\0"
-                   for _, name, payload in new[8]):
-                raise ValueError("changed method needs new stack maps")
             if new[3] > target.max_stack or new[4] > target.max_locals:
                 raise ValueError("max_stack or max_locals exceeds the existing allocation")
             if len(core) > len(target.runtime_code):
@@ -198,6 +228,7 @@ def plan_patch(rt, name, data, method=None, descriptor=None, loader=None):
             positions = translate_code(core, pool, reference_index=decode)[1]
             if padding % 4 and any(core[offset] in SWITCHES for offset in positions if offset < len(core)):
                 raise ValueError("switch padding would change protected alignment")
+            check_code_metadata(new, target, pool, mapping, padding)
             # Leading nops preserve valid instruction boundaries throughout the allocation.
             patch = b"\x05" * padding + core
             row.update(status="ready", old_length=len(target.runtime_code), core_length=len(core),
@@ -205,7 +236,8 @@ def plan_patch(rt, name, data, method=None, descriptor=None, loader=None):
             report["writes"].append(dict(method=key[0], descriptor=key[1],
                 method_address=hex(target.address), const_method=hex(target.const_method),
                 address=hex(target.const_method + 0x48), original=target.runtime_code.hex(),
-                patch=patch.hex(), core_offset=padding, core_length=len(core), decodes_to=decoded.hex()))
+                patch=patch.hex(), core_offset=padding, core_length=len(core), decodes_to=decoded.hex(),
+                stack_map=target.stack_map.hex(), handlers=[list(entry) for entry in target.handlers]))
         except (ValueError, LookupError, OverflowError) as error:
             row.update(status="blocked", reason=str(error))
     report["ready"] = not any(row["status"] == "blocked" for row in report["methods"])
@@ -290,6 +322,9 @@ def validate_writes(rt, report, restoring=False, partial=False):
             raise ValueError(f"method allocation changed: {key}")
         if rt.process.ptr(target.address + M_CODE):
             raise ValueError(f"method became compiled: {key}")
+        if ((target.stack_map or b"\0\0") != (bytes.fromhex(write.get("stack_map", "")) or b"\0\0")
+                or target.handlers != tuple(tuple(entry) for entry in write.get("handlers", []))):
+            raise ValueError(f"method metadata changed since planning: {key}")
         original, patch = bytes.fromhex(write["original"]), bytes.fromhex(write["patch"])
         if not original or len(original) != len(patch) or len(original) != len(target.runtime_code):
             raise ValueError(f"invalid bytecode range in backup: {key}")

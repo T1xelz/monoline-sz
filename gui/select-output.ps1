@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Archive', 'Folder')]
+    [ValidateSet('Archive', 'Folder', 'OpenClass')]
     [string]$Mode = 'Archive',
     [string]$InitialPath
 )
@@ -28,6 +28,13 @@ try {
         $dialog = [System.Windows.Forms.FolderBrowserDialog]::new()
         $dialog.Description = 'Choose a folder for .class files'
         $dialog.SelectedPath = $directory
+    } elseif ($Mode -eq 'OpenClass') {
+        $dialog = [System.Windows.Forms.OpenFileDialog]::new()
+        $dialog.Title = 'Open edited Java class'
+        $dialog.Filter = 'Java class (*.class)|*.class'
+        $dialog.CheckFileExists = $true
+        $dialog.Multiselect = $false
+        $dialog.InitialDirectory = $directory
     } else {
         $dialog = [System.Windows.Forms.SaveFileDialog]::new()
         $dialog.Title = 'Save classes as JAR'
@@ -46,6 +53,9 @@ try {
         $selected = if ($Mode -eq 'Folder') { $dialog.SelectedPath } else { $dialog.FileName }
         if ($Mode -eq 'Archive' -and [System.IO.Path]::GetExtension($selected) -ne '.jar') {
             throw 'Choose a filename ending in .jar.'
+        }
+        if ($Mode -eq 'OpenClass' -and [System.IO.Path]::GetExtension($selected) -ne '.class') {
+            throw 'Choose a filename ending in .class.'
         }
         if ($Mode -eq 'Folder' -and [System.IO.Path]::GetExtension($selected) -eq '.jar') {
             throw 'Choose a folder whose name does not end in .jar.'

@@ -17,7 +17,7 @@ from szdeob.encoder import _encode_simple_bytecode
 from test_live_patch import Memory, POOL
 
 
-def fixture(bodies, name="Fixture", extra_utf8=None):
+def fixture(bodies, name="Fixture", extra_utf8=None, stack_maps=None):
     pool = _ConstantPool()
     if extra_utf8:
         pool.utf8(extra_utf8)
@@ -26,7 +26,10 @@ def fixture(bodies, name="Fixture", extra_utf8=None):
     code_name = pool.utf8("Code")
     methods = bytearray(pack(">H", len(bodies)))
     for method, descriptor, body in bodies:
-        code = pack(">HHI", 1, 1, len(body)) + body + bytes(4)
+        stack_map = (stack_maps or {}).get(method)
+        nested = (pack(">HI", pool.utf8("StackMapTable"), len(stack_map)) + stack_map
+                  if stack_map is not None else b"")
+        code = (pack(">HHI", 1, 1, len(body)) + body + pack(">HH", 0, bool(nested)) + nested)
         methods.extend(pack(">4H", 9, pool.utf8(method), pool.utf8(descriptor), 1))
         methods.extend(pack(">HI", code_name, len(code)) + code)
     return (bytes.fromhex("cafebabe00000031") + pack(">H", len(pool.entries))
@@ -147,6 +150,69 @@ class ClassPatchTests(unittest.TestCase):
         self.assertEqual(decoded.hex(), "b2000613000eb6000cb1")
         with self.assertRaisesRegex(ValueError, "cyclic"):
             class_patch.pool_key([(0, None), (7, 1)], 1)
+
+    def test_branch_edit_preserves_live_stack_map_after_leading_padding(self):
+        original = bytes.fromhex("0399000504ac05ac")
+        edited = bytes.fromhex("0399000507ac05ac")
+        protected = b"\x05\x05" + _encode_simple_bytecode(original)[0]
+        target = replace(self.rt.definitions[0], runtime_code=protected, stack_map=b"\0\1\x0e")
+        self.rt.definitions[0] = target
+        address = target.const_method + 0x48
+        self.rt.process.data[address:address + len(protected)] = protected
+        second = bytes(8) + b"\x03\xac"
+        current = fixture([("first", "()I", b"\0\0" + original), ("second", "()I", second)],
+                          stack_maps={"first": b"\0\1\x08"})
+        source = fixture([("first", "()I", edited), ("second", "()I", second)],
+                         extra_utf8="reordered CP", stack_maps={"first": b"\0\1\x06"})
+        with patch.object(class_patch, "dump_live_class", return_value=current):
+            report = class_patch.plan_patch(self.rt, "Fixture", source)
+        self.assertTrue(report["ready"], report["methods"])
+        self.assertEqual(len(report["writes"]), 1)
+        self.assertEqual(report["writes"][0]["core_offset"], 2)
+        self.assertEqual(report["writes"][0]["address"], hex(address))
+        self.assertEqual(report["writes"][0]["stack_map"], "00010e")
+        self.rt.definitions[0] = replace(target, stack_map=b"\0\1\x0f")
+        with self.assertRaisesRegex(ValueError, "metadata changed"):
+            class_patch.validate_writes(self.rt, report)
+        self.rt.definitions[0] = target
+
+        changed_frame = source.replace(b"\0\1\x06", b"\0\1\x07")
+        with patch.object(class_patch, "dump_live_class", return_value=current):
+            report = class_patch.plan_patch(self.rt, "Fixture", changed_frame)
+        self.assertFalse(report["ready"])
+        self.assertIn("stack maps", report["methods"][0]["reason"])
+
+    def test_handler_and_object_frame_cp_indices_are_remapped(self):
+        target_pool = [(0, None), (1, b"java/lang/Throwable"), (7, 1)]
+        source_pool = [(0, None), (1, b"unused"), (1, b"java/lang/Throwable"), (7, 2)]
+        mapping = class_patch.pool_mapping(source_pool, target_pool)
+        source = [None] * 10
+        source[6] = bytes.fromhex("01bf5703ac")
+        source[7] = [(0, 2, 2, 3)]
+        source[8] = [(1, b"StackMapTable", bytes.fromhex("000142070003"))]
+        target = SimpleNamespace(handlers=((1, 7, 7, 2),), stack_map=bytes.fromhex("000147070002"))
+        class_patch.check_code_metadata(source, target, target_pool, mapping, padding=1)
+        target.handlers = ((1, 7, 7, 3),)
+        with self.assertRaisesRegex(ValueError, "exception handlers"):
+            class_patch.check_code_metadata(source, target, target_pool, mapping, padding=1)
+        target.handlers = ((1, 7, 7, 2),)
+        source[8] = [(1, b"StackMapTable", bytes.fromhex("00014201"))]
+        with self.assertRaisesRegex(ValueError, "stack maps"):
+            class_patch.check_code_metadata(source, target, target_pool, mapping, padding=1)
+
+    def test_metadata_rejects_ldc_widening_and_unmapped_types(self):
+        source = [None] * 10
+        source[6] = b"\x12\x01\x57\xb1"
+        source[7] = []
+        source[8] = [(1, b"StackMapTable", b"\0\1\x03")]
+        pool = [(0, None)] * 257 + [(3, bytes(4))]
+        target = SimpleNamespace(handlers=(), stack_map=b"\0\1\x03")
+        with self.assertRaisesRegex(ValueError, "widened ldc"):
+            class_patch.check_code_metadata(source, target, pool, {1: 257}, padding=0)
+        source[6] = b"\x03\xac"
+        source[8] = [(1, b"StackMapTable", bytes.fromhex("000140070002"))]
+        with self.assertRaisesRegex(ValueError, "unmapped metadata"):
+            class_patch.check_code_metadata(source, target, [(0, None)], {}, padding=0)
 
     def test_bad_backup_guards_prevent_writes(self):
         report = self.plan()

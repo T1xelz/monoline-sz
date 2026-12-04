@@ -76,6 +76,44 @@ pub struct Preview {
     pub descriptor: Option<String>,
 }
 
+#[derive(Deserialize, Clone)]
+pub struct PatchMethod {
+    pub method: String,
+    pub descriptor: String,
+    pub status: String,
+    pub reason: Option<String>,
+    pub old_length: Option<u64>,
+    pub core_length: Option<u64>,
+}
+
+#[derive(Deserialize, Clone)]
+pub struct PatchPlan {
+    pub token: Option<String>,
+    pub ready: bool,
+    pub methods: Vec<PatchMethod>,
+    #[serde(default)]
+    pub verification: Value,
+    pub verification_error: Option<String>,
+}
+
+#[derive(Deserialize, Clone)]
+pub struct PatchResult {
+    pub applied: bool,
+    pub restored: bool,
+    pub changed: u64,
+    pub verified: bool,
+    pub backup: Option<String>,
+}
+
+#[derive(Default)]
+struct PatchState {
+    id: Option<u64>,
+    target: Option<(String, String, Option<String>, Option<String>)>,
+    plan: Option<Result<PatchPlan, String>>,
+    result: Option<Result<PatchResult, String>>,
+    backup: Option<String>,
+}
+
 pub enum ServeState {
     Starting,
     Ready,
@@ -89,6 +127,8 @@ enum Pending {
     Statics(String),
     Object(String),
     Preview(String),
+    PatchPlan(String),
+    PatchWrite,
 }
 
 #[derive(Default)]
@@ -153,6 +193,7 @@ pub struct Serve {
     statics_id: Option<u64>,
     object_id: Option<u64>,
     preview_target: Option<(String, Option<String>, Option<String>)>,
+    patch: PatchState,
 }
 
 impl Serve {
@@ -216,6 +257,7 @@ impl Serve {
             statics_id: None,
             object_id: None,
             preview_target: None,
+            patch: PatchState::default(),
         }
     }
 
@@ -242,6 +284,7 @@ impl Serve {
             statics_id: None,
             object_id: None,
             preview_target: None,
+            patch: PatchState::default(),
         }
     }
 
@@ -324,10 +367,12 @@ impl Serve {
     }
 
     pub fn refresh(&mut self) {
+        self.clear_patch();
         self.request(json!({"op": "refresh"}), Pending::Classes);
     }
 
     pub fn request_class(&mut self, name: &str) {
+        self.clear_patch();
         self.wanted = Some(name.to_string());
         self.details = None;
         self.statics = None;
@@ -358,6 +403,68 @@ impl Serve {
         self.request(json!({"op": "preview", "name": name, "kind": kind, "method": method, "descriptor": descriptor}), Pending::Preview(name.to_string()));
     }
 
+    pub fn clear_patch(&mut self) {
+        self.patch.id = None;
+        self.patch.target = None;
+        self.patch.plan = None;
+    }
+
+    pub fn patch_for(&self, name: &str, source: &str, method: Option<&str>, descriptor: Option<&str>) -> Option<&Result<PatchPlan, String>> {
+        self.patch.target.as_ref().filter(|target| target.0 == name && target.1 == source
+            && target.2.as_deref() == method && target.3.as_deref() == descriptor)
+            .and(self.patch.plan.as_ref())
+    }
+
+    pub fn patch_loading(&self) -> bool {
+        self.patch.id.is_some_and(|id| self.pending.contains_key(&id))
+    }
+
+    pub fn patch_writing(&self) -> bool {
+        self.pending.values().any(|kind| matches!(kind, Pending::PatchWrite))
+    }
+
+    pub fn patch_result(&self) -> Option<&Result<PatchResult, String>> {
+        self.patch.result.as_ref()
+    }
+
+    pub fn patch_backup(&self) -> Option<&str> {
+        self.patch.backup.as_deref()
+    }
+
+    pub fn request_patch_plan(&mut self, name: &str, source: &str, method: Option<&str>, descriptor: Option<&str>) {
+        if self.busy() {
+            return;
+        }
+        self.clear_patch();
+        self.patch.result = None;
+        self.patch.id = Some(self.next_id);
+        self.patch.target = Some((name.to_string(), source.to_string(), method.map(str::to_string), descriptor.map(str::to_string)));
+        self.request(json!({"op": "patch_plan", "name": name, "source": source,
+            "method": method, "descriptor": descriptor}), Pending::PatchPlan(name.to_string()));
+    }
+
+    pub fn request_patch_apply(&mut self, token: &str) {
+        if self.busy() {
+            return;
+        }
+        let Some(Ok(plan)) = &mut self.patch.plan else { return };
+        if !plan.ready || plan.token.as_deref() != Some(token) {
+            return;
+        }
+        plan.token = None;
+        self.patch.result = None;
+        self.request(json!({"op": "patch_apply", "token": token}), Pending::PatchWrite);
+    }
+
+    pub fn request_patch_restore(&mut self, backup: &str) {
+        if self.busy() || self.patch.backup.as_deref() != Some(backup) {
+            return;
+        }
+        self.clear_patch();
+        self.patch.result = None;
+        self.request(json!({"op": "patch_restore", "backup": backup}), Pending::PatchWrite);
+    }
+
     pub fn dump(&mut self, names: Vec<String>, all: bool, output: &str) {
         if self.dumping() {
             return;
@@ -375,6 +482,10 @@ impl Serve {
                 self.state = ServeState::Failed(reason);
                 if self.dumping() {
                     self.dump.finish(&Value::Null, Some("процесс завершился"));
+                }
+                self.clear_patch();
+                if self.patch_writing() {
+                    self.patch.result = Some(Err("Соединение прервано; проверьте резервную копию в jvm-tools/out/patches.".into()));
                 }
                 self.pending.clear();
                 return;
@@ -437,6 +548,25 @@ impl Serve {
                         self.preview = Some(if ok { serde_json::from_value(result).map_err(|e| e.to_string()) } else { Err(error) });
                     }
                 }
+                Pending::PatchPlan(name) => {
+                    if self.wanted.as_deref() == Some(name.as_str()) && self.patch.id == Some(id) {
+                        self.patch.plan = Some(if ok { serde_json::from_value(result).map_err(|e| e.to_string()) } else { Err(error) });
+                    }
+                }
+                Pending::PatchWrite => {
+                    let outcome = if ok { serde_json::from_value::<PatchResult>(result).map_err(|e| e.to_string()) } else { Err(error) };
+                    if let Ok(result) = &outcome {
+                        if result.applied && result.verified {
+                            self.patch.backup = result.backup.clone();
+                        } else if result.restored && result.verified {
+                            self.patch.backup = None;
+                        }
+                    }
+                    self.patch.result = Some(outcome);
+                    self.preview = None;
+                    self.preview_id = None;
+                    self.preview_target = None;
+                }
             }
         }
     }
@@ -445,6 +575,93 @@ impl Serve {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn patch_plan(token: &str) -> Value {
+        json!({"ready": true, "token": token, "methods": [
+            {"method": "run", "descriptor": "()V", "status": "ready", "old_length": 12, "core_length": 10}
+        ], "verification": {"asm": "ok", "hotspot": "ok"}})
+    }
+
+    #[test]
+    fn stale_patch_answers_never_restore_an_invalidated_token() {
+        let child = Command::new("cmd").args(["/C", "exit 0"]).creation_flags(NO_WINDOW).spawn().unwrap();
+        let mut serve = Serve::failed(child, "test".into());
+        let (send, messages) = channel();
+        serve.messages = messages;
+        serve.wanted = Some("a/A".into());
+        serve.patch.id = Some(2);
+        serve.patch.target = Some(("a/A".into(), "new.class".into(), Some("run".into()), Some("()V".into())));
+        serve.pending.insert(1, Pending::PatchPlan("a/A".into()));
+        serve.pending.insert(2, Pending::PatchPlan("a/A".into()));
+        send.send(Some(json!({"id": 1, "ok": true, "result": patch_plan("old")}))).unwrap();
+        serve.poll();
+        assert!(serve.patch.plan.is_none());
+        send.send(Some(json!({"id": 2, "ok": true, "result": patch_plan("new")}))).unwrap();
+        serve.poll();
+        let plan = serve.patch_for("a/A", "new.class", Some("run"), Some("()V")).unwrap().as_ref().unwrap();
+        assert_eq!(plan.token.as_deref(), Some("new"));
+        assert!(serve.patch_for("a/A", "old.class", Some("run"), Some("()V")).is_none());
+        assert!(serve.patch_for("a/A", "new.class", Some("run"), Some("(I)V")).is_none());
+        serve.pending.insert(3, Pending::PatchPlan("a/A".into()));
+        serve.clear_patch();
+        send.send(Some(json!({"id": 3, "ok": true, "result": patch_plan("late")}))).unwrap();
+        serve.poll();
+        assert!(serve.patch.plan.is_none());
+    }
+
+    #[test]
+    fn mismatched_or_blocked_plan_cannot_send_apply() {
+        let child = Command::new("cmd").args(["/C", "exit 0"]).creation_flags(NO_WINDOW).spawn().unwrap();
+        let mut serve = Serve::failed(child, "test".into());
+        serve.state = ServeState::Ready;
+        serve.patch.plan = Some(Ok(serde_json::from_value(patch_plan("current")).unwrap()));
+        serve.request_patch_apply("stale");
+        assert!(matches!(serve.state, ServeState::Ready));
+        assert!(serve.pending.is_empty());
+        serve.patch.plan.as_mut().unwrap().as_mut().unwrap().ready = false;
+        serve.request_patch_apply("current");
+        assert!(matches!(serve.state, ServeState::Ready));
+        assert!(serve.pending.is_empty());
+        assert_eq!(serve.patch.plan.as_ref().unwrap().as_ref().unwrap().token.as_deref(), Some("current"));
+    }
+
+    #[test]
+    fn verified_apply_keeps_backup_and_restore_clears_it() {
+        let child = Command::new("cmd").args(["/C", "exit 0"]).creation_flags(NO_WINDOW).spawn().unwrap();
+        let mut serve = Serve::failed(child, "test".into());
+        let (send, messages) = channel();
+        serve.messages = messages;
+        serve.pending.insert(1, Pending::PatchWrite);
+        assert!(serve.patch_writing());
+        send.send(Some(json!({"id": 1, "ok": true, "result": {
+            "applied": true, "restored": false, "changed": 2, "verified": true, "backup": "copy.json"
+        }}))).unwrap();
+        serve.poll();
+        assert_eq!(serve.patch_backup(), Some("copy.json"));
+        assert!(!serve.patch_writing());
+        serve.pending.insert(2, Pending::PatchWrite);
+        send.send(Some(json!({"id": 2, "ok": true, "result": {
+            "applied": false, "restored": true, "changed": 2, "verified": true, "backup": "copy.json"
+        }}))).unwrap();
+        serve.poll();
+        assert!(serve.patch_backup().is_none());
+        assert!(serve.patch_result().unwrap().as_ref().unwrap().restored);
+    }
+
+    #[test]
+    fn disconnect_invalidates_plan_and_reports_uncertain_write() {
+        let child = Command::new("cmd").args(["/C", "exit 0"]).creation_flags(NO_WINDOW).spawn().unwrap();
+        let mut serve = Serve::failed(child, "test".into());
+        let (send, messages) = channel();
+        serve.messages = messages;
+        serve.patch.plan = Some(Ok(serde_json::from_value(patch_plan("current")).unwrap()));
+        serve.pending.insert(1, Pending::PatchWrite);
+        send.send(None).unwrap();
+        serve.poll();
+        assert!(serve.patch.plan.is_none());
+        assert!(serve.patch_result().unwrap().is_err());
+        assert!(serve.pending.is_empty());
+    }
 
     #[test]
     fn late_inspection_and_preview_answers_do_not_replace_the_current_selection() {
@@ -548,6 +765,9 @@ mod tests {
 impl Drop for Serve {
     fn drop(&mut self) {
         self.stdin = None; // closing stdin ends the serve loop
-        let _ = self.child.kill();
+        // Let an in-flight write finish or roll back before stdin EOF ends the server.
+        if !self.patch_writing() {
+            let _ = self.child.kill();
+        }
     }
 }

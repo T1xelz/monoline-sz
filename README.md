@@ -60,6 +60,19 @@ Windows x64.
 
 Подробнее — [`gui/`](gui/README.md).
 
+Изменённый стандартный `.class` можно проверить и применить к существующим
+методам через вкладку «Изменения» в браузере класса либо из терминала:
+
+```powershell
+.\sz.cmd patch --pid 4884 --class org.lwjgl.Version --from EditedVersion.class
+.\sz.cmd patch --pid 4884 --class org.lwjgl.Version --from EditedVersion.class --apply
+.\sz.cmd restore jvm-tools/out/patches/<backup>.json --pid 4884
+```
+
+Без `--apply` память не меняется. Проверяется весь план, бэкап создаётся
+автоматически. Это ограниченная правка существующих тел, с отказом при
+несовместимости; [поддержка и ограничения](jvm-native/docs/class-patch.md).
+
 Свои стандартные классы в формат STALZONE:
 
 ```powershell
@@ -76,7 +89,7 @@ Windows x64.
 | [`class-repairing/`](class-repairing/README.md) | восстановление классов клиента (`classes.jar`, `libs.jar`, JDK `lib/modules`): расшифровка, перевод в обычные class-файлы, строки, очистка потока, проверка в HotSpot; обратное преобразование своих классов в формат E629 |
 | [`remapper/`](remapper/README.md) | поиск классов, методов и полей игры в восстановленных классах по поведению: `mappings.hpp` / `mappings.json` для всех вариантов семейств |
 | [`jvm-native/`](jvm-native/README.md) | `jvm_bridge`: C++-библиотека внутри процесса игры — раскладка JVM, поля, методы, вызов Java через `call_stub`, свои классы; проба-DLL |
-| [`jvm-tools/`](jvm-tools/README.md) | чтение запущенной игры снаружи: процесс, память, классы JVM, поля, объекты; выгрузка классов в `.class` |
+| [`jvm-tools/`](jvm-tools/README.md) | чтение процесса, памяти, классов JVM, полей и объектов; выгрузка `.class`, проверяемые правки тел методов и восстановление |
 | [`gui/`](gui/README.md) | окно на Rust (`egui` + `wgpu`) для всего перечисленного |
 
 `sz` — тонкая обёртка: `build` и `encode` вызывают `class-repairing`, `map` — `remapper`,

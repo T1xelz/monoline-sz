@@ -282,6 +282,8 @@ def cmd_serve(p, a):
 
     Request  {"id": 1, "op": "classes" | "class" | "statics" | "object" | "preview" | "dump" | "refresh", ...}
     Answer   {"id": 1, "ok": true, "result": ...}  or  {"id": 1, "ok": false, "error": "..."}
+    Patch ops: patch_plan(name, source, method?, descriptor?), patch_apply(token),
+    patch_restore(backup). Plans stay server-side; writes run outside snapshots.
     A dump also sends {"id": 1, "progress": [done, total]} lines.
     """
     def send(message):
@@ -293,6 +295,8 @@ def cmd_serve(p, a):
             return JavaRuntime(p)
 
     rt = runtime()
+    from sza.patch_session import PatchSession
+    patches = PatchSession(rt)
     send({"ready": True, "pid": p.pid, "classes": len(rt.classes)})
     for line in sys.stdin:
         if not line.strip():
@@ -301,6 +305,16 @@ def cmd_serve(p, a):
         try:
             request = json.loads(line)
             op = request.get("op")
+            if op in ("patch_plan", "patch_apply", "patch_restore"):
+                if op == "patch_plan":
+                    result = patches.plan(request["name"], request["source"],
+                                          request.get("method"), request.get("descriptor"))
+                elif op == "patch_apply":
+                    result = patches.apply(request["token"])
+                else:
+                    result = patches.restore(request["backup"])
+                send({"id": request.get("id"), "ok": True, "result": result})
+                continue
             with p.snapshot():  # memory changes between requests, not within one
                 if op == "classes":
                     result = [dict(name=c.name.replace(".", "/"), klass=hex(c.address)) for c in rt.classes]
@@ -326,6 +340,7 @@ def cmd_serve(p, a):
                     result = dict(written=written, failed=failed, output=str(Path(request["output"]).resolve()))
                 elif op == "refresh":
                     rt = runtime()
+                    patches = PatchSession(rt)
                     result = dict(classes=len(rt.classes))
                 else:
                     raise ValueError(f"unknown op {op!r}")
@@ -625,15 +640,11 @@ def cmd_repl(p, a):
 
 
 def cmd_patch(p, a):
-    from sza.class_patch import execute_report, plan_patch, preview_class, verify_source
-    data = a.source.read_bytes()
+    from sza.class_patch import execute_report
+    from sza.patch_session import prepare_plan
     with p.snapshot():
         rt = JavaRuntime(p)
-        report = plan_patch(rt, a.cname, data, a.method, a.descriptor, a.loader)
-    report["source"] = str(a.source.resolve())
-    if report["ready"]:
-        preview = preview_class(rt, report)
-        report["verification"] = verify_source(rt, report["class_name"], preview, a.classpath)
+    report = prepare_plan(rt, a.cname, a.source, a.method, a.descriptor, a.loader, a.classpath)
     print(json.dumps(report, indent=2, ensure_ascii=False))
     if not report["ready"]:
         raise ValueError("patch blocked: the entire plan must be compatible; nothing written")
@@ -644,14 +655,8 @@ def cmd_patch(p, a):
 
 
 def cmd_restore(p, a):
-    from sza.class_patch import execute_report
-    try:
-        report = json.loads(a.backup.read_text(encoding="utf-8"))
-        if not isinstance(report, dict) or not isinstance(report.get("writes"), list):
-            raise ValueError("expected a class-patch backup")
-        result = execute_report(JavaRuntime(p), report, restoring=True, backup=a.backup)
-    except (KeyError, TypeError) as error:
-        raise ValueError(f"invalid class-patch backup: {error}") from error
+    from sza.patch_session import restore_backup
+    result = restore_backup(JavaRuntime(p), a.backup)
     print(json.dumps(result, indent=2))
 
 

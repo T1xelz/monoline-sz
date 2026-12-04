@@ -30,8 +30,13 @@ sz - STALZONE client tools
     sz class-dump <out.jar|dir> <name|pattern>... | --all
     sz <any jvm-tools command> -h   all of them: sz -h
 
+  Live method changes (bounded)
+    sz patch --class <name> --from <edited.class>          verify and show a plan
+    sz patch --class <name> --from <edited.class> --apply  apply with automatic backup
+    sz restore <backup.json>                              restore in the same process session
+
   Window
-    sz gui                    the same in a window: status, builds, class browser
+    sz gui                    status, builds, class browser, patch preview and restore
 
   Checks
     sz status                 what is installed, built and running
