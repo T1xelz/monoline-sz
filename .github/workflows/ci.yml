@@ -33,6 +33,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Install Java 8 for Narumi's rt.jar
+        id: java8
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '8'
+
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -42,11 +49,13 @@ jobs:
 
       - name: Tests (deobfuscator, remapper)
         working-directory: jvm
+        env:
+          JAVA_TOOL_OPTIONS: '-DrtJarPath="${{ steps.java8.outputs.path }}\jre\lib\rt.jar"'
         run: .\gradlew.bat test
 
       - name: Upload JVM test reports
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: jvm-test-reports
           path: jvm/*/build/test-results/test/TEST-*.xml
