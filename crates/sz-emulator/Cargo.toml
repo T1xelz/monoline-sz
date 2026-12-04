@@ -1,0 +1,13 @@
+[package]
+name = "sz-emulator"
+version = "0.1.0"
+description = "Run functions of jvm.dll in unicorn on memory copied from the game on demand"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+unicorn-engine.workspace = true
+
+[lints]
+workspace = true

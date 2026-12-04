@@ -1,0 +1,29 @@
+[package]
+name = "sz-cli"
+version = "0.1.0"
+description = "The sz command: decode the STALZONE client and more"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "sz"
+path = "src/main.rs"
+
+[dependencies]
+sz-archive.workspace = true
+sz-jvm.workspace = true
+sz-patch.workspace = true
+sz-process.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+hex.workspace = true
+indicatif.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+zip.workspace = true
+
+[lints]
+workspace = true

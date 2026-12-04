@@ -1,146 +1,102 @@
 # monoline-sz
 
-Мой дискорд: @t1xela \
-Буду рад, если скинете на похавать :)
+Инструменты для клиента STALZONE (Windows 10/11, x64):
 
-Инструменты для клиента STALZONE: достать классы игры в обычный `.jar`, найти в
-них нужные классы игры и читать или вызывать их в работающей игре. Только
-Windows x64.
+- **достать классы игры** из её зашифрованных архивов и снять обфускацию;
+- **найти в них** нужные классы, методы и поля (маппинги);
+- **смотреть и править** запущенную игру: классы, поля, объекты, код методов.
 
 ## Быстрый старт
 
-Всё делается одной командой `sz` из корня репозитория:
+1. Поставить инструменты (Rust, JDK и др.), потом открыть новый терминал:
+
+   ```powershell
+   winget configure -f .config/configuration.winget
+   ```
+
+   Без winget: [docs/setup.md](docs/setup.md).
+
+2. Собрать Java-часть (один раз и после изменений в `jvm/`):
+
+   ```powershell
+   cd jvm; .\gradlew installDist; cd ..
+   ```
+
+3. Открыть окно — в нём всё, что ниже, делается кнопками:
+
+   ```powershell
+   cargo run --release -p sz-gui
+   ```
+
+   Что где в окне: [docs/gui.md](docs/gui.md).
+
+## Команды
+
+Всё то же самое есть в командной строке. Собрать один раз:
 
 ```powershell
-.\sz.cmd setup            # один раз: поставит недостающее и всё соберёт
-.\sz.cmd status           # что установлено, собрано и запущено
+cargo build --release
 ```
 
-Достать классы игры:
+В таблицах ниже `sz` — это `.\target\release\sz.exe`. Справка по любой
+команде: `sz <команда> --help`.
 
-```powershell
-.\sz.cmd build            # из установленного клиента, игра не нужна
-.\sz.cmd build-runtime    # из запущенной игры
-```
+### Классы игры
 
-| | `build` (статика) | `build-runtime` (рантайм) |
+| Команда | Что делает | Игра | Куда пишет |
+|---|---|---|---|
+| `sz build --game <папка клиента>` | расшифровать архивы и снять обфускацию: `decode` + `deobfuscate` подряд | не нужна | `static/decode`, `static/deobfuscate` |
+| `sz build --game <папка> --runtime` | то же, но классы берутся из памяти игры: только загруженные, в том варианте, что она запустила | запущена | `runtime/input`, `runtime/deobfuscate` |
+| `sz decode --game <папка>` | только шаг 1: расшифровать архивы в обычные `.jar` | не нужна | `static/decode` |
+| `sz deobfuscate` | только шаг 2: снять обфускацию с результата `decode` | не нужна | `static/deobfuscate` |
+| `sz remap` | найти классы, методы и поля игры по их поведению | не нужна | `mappings` |
+| `sz encode <файл.class>… [--out <папка>]` | обычный `.class` → зашифрованная запись `<имя>.e629`, которую игра загружает как свой класс | не нужна | рядом с `.class` или в `--out` |
+| `sz tables status` / `check` / `snapshot` | таблицы `jvm.dll` для расшифровки: есть ли они для этой версии игры, работают ли; после обновления игры — снять заново | для `snapshot` | `data/` |
+
+`<папка клиента>` — например
+`C:\Program Files (x86)\Steam\steamapps\common\STALZONE\bin_global`.
+
+### Запущенная игра
+
+В игру пишут только `patch --apply`, `restore` и `load`, остальные команды только читают.
+
+| Команда | Что делает | Куда пишет |
 |---|---|---|
-| нужно | установленный клиент | запущенная игра |
-| классы | все 61 тысяча, все варианты семейств | только загруженные сейчас (~30 тысяч), вариант семейства — тот, что выбрала игра |
-| при обновлении клиента | могут понадобиться новые таблицы шифра | шифр расшифровывает сама JVM |
-| результат | `class-repairing\out\final.jar` | `class-repairing\out-runtime\final.jar` |
+| `sz live classes [текст]` | список загруженных классов игры, с фильтром по имени | на экран |
+| `sz live class <класс>` | суперклассы и поля класса | на экран |
+| `sz live static <класс> [поле.поле]` | статические поля со значениями | на экран |
+| `sz live object <адрес> [поле.поле]` | объект по адресу: его класс и значения полей | на экран |
+| `sz live dump <файл.jar> <классы…>` | выгрузить классы в `.jar` (маски вроде `org/lwjgl/*`, или `--all`) | указанный `.jar` |
+| `sz live show <класс>` | класс из игры: `.class`, байткод (javap) и Java | `runtime/show` |
+| `sz live patch <класс> --from <правленый.class>` | проверить правку методов; с `--apply` записать в игру, сохранив бэкап | `runtime/patch`, бэкап в `runtime/patches` |
+| `sz live restore <бэкап.json>` | откатить правку | в игру |
+| `sz live layout` | где JVM этой сборки игры держит свои структуры; нужно остальным `live` | `data/` |
+| `sz live load <файл.dll>` | загрузить свою DLL в игру (пробу C++-библиотеки, [jvm-native.md](docs/jvm-native.md)) | в игру |
 
-Оба режима подставляют строки `strings.dat`, чистят поток управления и
-проверяют каждый класс в HotSpot.
+`<класс>` — `a.b.C` или `a/b/C`. Если запущено несколько игр — `--pid`.
 
-Найти классы игры (`Minecraft`, `LocalPlayer`, `Entity`…) и собрать C++-обёртки:
+## Куда всё сохраняется
 
-```powershell
-.\sz.cmd map              # -> remapper\out\global\mappings.hpp, mappings.json
-.\sz.cmd native           # -> jvm-native\build\Release, обёртки sz_game.hpp
+У каждого клиента своя папка: `out/global` и `out/ru`. Команды сами
+понимают, чья это работа:
+
+- `build`, `decode` — по папке клиента в `--game` (`bin_global` или `bin_ru`);
+- `live …` — по папке, из которой запущена игра;
+- `deobfuscate`, `remap` — по `--client global|ru`, а без него по `SZ_GAME`
+  или по запущенной игре.
+
+`--out` и другие флаги папок по-прежнему задают путь вручную. В окне папку
+результатов можно сменить.
+
 ```
-
-Посмотреть запущенную игру (только чтение):
-
-```powershell
-.\sz.cmd class org.lwjgl.Version          # суперклассы, интерфейсы, поля, методы
-.\sz.cmd static org.lwjgl.Version version  # значение поля
-.\sz.cmd class-dump classes.jar "org/lwjgl/*"
-.\sz.cmd -h                               # все команды
+out/<клиент>/
+  static/                из файлов игры
+    decode/                расшифрованные .jar, preload-classes.txt (имена всех классов)
+    deobfuscate/           классы без обфускации  ← код игры читать здесь
+  runtime/               из запущенной игры
+    input/ deobfuscate/    сборка build --runtime
+    show/                  класс из игры: .class, .javap.txt, .java
+    patch/ patches/        правки и бэкапы для отката
+    dumps/                 выгрузки .jar из окна
+  mappings/              маппинги: mappings.json, mappings.hpp
 ```
-
-`.\sz.cmd test` запускает все тесты, которым игра не нужна.
-
-Всё то же в окне — состояние, кнопки сборок с живым логом, браузер классов
-запущенной игры с выгрузкой в `.class`:
-
-```powershell
-.\sz.cmd gui
-```
-
-Подробнее — [`gui/`](gui/README.md).
-
-Изменённый стандартный `.class` можно проверить и применить к существующим
-методам через вкладку «Изменения» в браузере класса либо из терминала:
-
-```powershell
-.\sz.cmd patch --pid 4884 --class org.lwjgl.Version --from EditedVersion.class
-.\sz.cmd patch --pid 4884 --class org.lwjgl.Version --from EditedVersion.class --apply
-.\sz.cmd restore jvm-tools/out/patches/<backup>.json --pid 4884
-```
-
-Без `--apply` память не меняется. Проверяется весь план, бэкап создаётся
-автоматически. Это ограниченная правка существующих тел, с отказом при
-несовместимости; [поддержка и ограничения](jvm-native/docs/class-patch.md).
-
-Свои стандартные классы в формат STALZONE:
-
-```powershell
-.\sz.cmd encode "C:\work\compiled" --out ".\out\library-e629.jar"
-```
-
-[Пошаговая инструкция](class-repairing/docs/encoding.md#быстрый-старт) ·
-[Ограничения и состояние live-правок](class-repairing/docs/limitations.md).
-
-## Что внутри
-
-| папка | что там |
-|---|---|
-| [`class-repairing/`](class-repairing/README.md) | восстановление классов клиента (`classes.jar`, `libs.jar`, JDK `lib/modules`): расшифровка, перевод в обычные class-файлы, строки, очистка потока, проверка в HotSpot; обратное преобразование своих классов в формат E629 |
-| [`remapper/`](remapper/README.md) | поиск классов, методов и полей игры в восстановленных классах по поведению: `mappings.hpp` / `mappings.json` для всех вариантов семейств |
-| [`jvm-native/`](jvm-native/README.md) | `jvm_bridge`: C++-библиотека внутри процесса игры — раскладка JVM, поля, методы, вызов Java через `call_stub`, свои классы; проба-DLL |
-| [`jvm-tools/`](jvm-tools/README.md) | чтение процесса, памяти, классов JVM, полей и объектов; выгрузка `.class`, проверяемые правки тел методов и восстановление |
-| [`gui/`](gui/README.md) | окно на Rust (`egui` + `wgpu`) для всего перечисленного |
-
-`sz` — тонкая обёртка: `build` и `encode` вызывают `class-repairing`, `map` — `remapper`,
-`native` — CMake `jvm-native`, остальные команды — `jvm-tools`. Подробности,
-настройки и проверки — в README каждой папки.
-
-## Что нужно
-
-| инструмент | для чего |
-|---|---|
-| установленный клиент STALZONE | вход для всех проектов (путь — `SZDEOB_GAME`, см. `class-repairing/szdeob/config.py`) |
-| Python 3.12+, Git | `class-repairing`, `jvm-tools`, генераторы `jvm-native` |
-| JDK 17 | `class-repairing` (narumi, проверки), запуск Gradle |
-| Rust (`cargo`) | необязательно: быстрый декодер `class-repairing` |
-| Visual Studio x64, CMake 3.24+ | `jvm-native`, проверка `mappings.hpp` |
-
-`sz setup` (это `setup.ps1`) показывает, чего не хватает, и предлагает
-поставить через `winget` (`-Yes` — без вопросов, `-NoInstall` — только
-проверить); Visual Studio C++ не ставит, а даёт ссылку. Дальше сам ставит
-Python-пакеты, Maven (с проверкой SHA-512), narumi, JDK 23 для `remapper` и
-собирает всё (`-SkipNative` пропускает `jvm-native`). Сделанные шаги при
-повторном запуске пропускаются, логи — в `out/setup-logs`. Тот же скрипт
-запускает [CI](.github/workflows/ci.yml).
-
-## Что не входит в репозиторий
-
-- Данные игры: jar клиента, `strings.dat`, дампы памяти. Их берут из
-  установленного клиента.
-- Локальные сборки и зависимости: `out*/`, `build/`, `target/`, `.venv/`,
-  `third_party/` (narumi и Maven собираются по инструкции в
-  [`class-repairing`](class-repairing/README.md#установка)).
-- Настройки редакторов и агентов (`.claude/`, `.vscode/`), личные скрипты
-  запуска (`run.py`).
-
-Всё это перечислено в `.gitignore`. Правила для агентов, которые работают в
-репозитории, — [`AGENTS.md`](AGENTS.md).
-
-## Лицензия
-
-Copyright (C) 2026 T1xelz.
-
-Репозиторий распространяется по [GNU GPL версии 2](LICENSE) или (на ваш
-выбор) любой более поздней версии (`GPL-2.0-or-later`): `jvm-native`,
-`jvm-tools` и `class-repairing/tools` используют Unicorn (GPLv2).
-
-Исключение — `class-repairing/szdeob/java/`: трансформеры и runner построены на
-[narumi](https://github.com/Diobf/Deobfuscator) (GPLv3), поэтому эта папка
-распространяется по [GNU GPL версии 3](class-repairing/szdeob/java/LICENSE) или
-любой более поздней (`GPL-3.0-or-later`). Python-конвейер запускает её
-отдельным процессом.
-
-Данные, снятые с клиента игры (`class-repairing/data/jvm_tables.json`,
-`jvm-tools/data/jvm_layout.json`), — измерения чужой программы, а не код
-проекта; эта лицензия на них не распространяется.

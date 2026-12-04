@@ -1,21 +1,15 @@
-# Python
-.venv/
-venv/
-__pycache__/
-*.py[cod]
-.pytest_cache/
-
-# Build outputs and machine-only files (any project)
+# Build outputs and local dependencies
+target/
 build/
 out/
 out-*/
-local/
-third_party/
-target/
+.venv/
+__pycache__/
+*.py[co]
+*.pyd
 .gradle/
 .kotlin/
 *.log
-*.tmp
 
 # Editors, OS and AI-agent local state
 .claude/
@@ -23,20 +17,15 @@ target/
 .vscode/
 .idea/
 *.iml
-graphify-out/
 Thumbs.db
 desktop.ini
-.DS_Store
-
-# Cross-session agent notes (findings go into the README/docs next to the code)
-HANDOFF*.md
 
 # Game data never goes into git: client archives, string tables, dumps
 *.jar
 !**/gradle/wrapper/gradle-wrapper.jar
 *.dat
-*.dump
 *.dmp
+*.dump
 
 # Secrets and personal launchers
 .env
@@ -44,4 +33,3 @@ HANDOFF*.md
 *.pem
 *.key
 run.py
-/tools/

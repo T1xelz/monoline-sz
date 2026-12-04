@@ -1,0 +1,23 @@
+[package]
+name = "sz-python"
+version = "0.1.0"
+description = "Python module sz: the project's libraries for analysis scripts"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "sz"
+crate-type = ["cdylib"]
+
+[dependencies]
+sz-archive.workspace = true
+hex.workspace = true
+pyo3.workspace = true
+sha2.workspace = true
+sz-jvm.workspace = true
+sz-process.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
