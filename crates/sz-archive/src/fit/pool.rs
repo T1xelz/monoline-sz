@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use super::chain::{Chain, solve_most_masked};
 use super::events::{Change, Kind};
+use super::methods::{self, FittedMethods};
 use super::walk::{Payload, Walk};
 use crate::record::FIELD_FLAGS;
 use crate::record::pool::{CLASS, DOUBLE, FLOAT, INTEGER, LONG, STRING, UTF8};
@@ -83,7 +84,9 @@ pub struct FittedPool {
     pub class_interface: Option<Fitted>,
     pub this_word: Option<u16>,
     pub interface_base: Option<u16>,
+    pub class_hierarchy: Option<Substitution>,
     pub fields: Option<FittedFields>,
+    pub methods: Option<FittedMethods>,
     /// Before the parser's fixups (docs/record-format.md).
     pub utf8_length: Option<Fitted>,
     pub integer: Option<Fitted>,
@@ -203,14 +206,7 @@ pub fn fit(records: &[(Walk, Vec<Change>)]) -> FittedPool {
     fitted.class_flags = Some(flags);
     fitted.class_super = Some(super_index);
     fitted.class_interface = Some(interfaces);
-    fit_class_constants(records, &mut fitted);
-    if fitted.interface_base.is_some() {
-        fitted.fields = Some(fit_fields(records, &mut fitted.problems));
-    } else {
-        fitted
-            .problems
-            .push("field fitting requires a consistent class interface base".into());
-    }
+    fit_members(records, &mut fitted);
     fitted.utf8_length = Some(fit_one(&pairs.utf8, 16));
     fitted.integer = Some(fit_one(&pairs.integer, 32));
     fitted.class = fit_each(&pairs.class, 16);
@@ -226,7 +222,7 @@ pub fn fit(records: &[(Walk, Vec<Change>)]) -> FittedPool {
     fitted
 }
 
-fn fit_class_constants(records: &[(Walk, Vec<Change>)], fitted: &mut FittedPool) {
+fn fit_members(records: &[(Walk, Vec<Change>)], fitted: &mut FittedPool) {
     let mut constant = |name, read: fn(&Walk) -> u16| {
         let first = read(&records.first()?.0);
         if records.iter().all(|(walk, _)| read(walk) == first) {
@@ -240,9 +236,22 @@ fn fit_class_constants(records: &[(Walk, Vec<Change>)], fitted: &mut FittedPool)
     };
     fitted.this_word = constant("this_word", |walk| walk.class.this_word);
     fitted.interface_base = constant("interface_word", |walk| walk.class.interface_base);
+    fitted.class_hierarchy = super::hierarchy::fit(records);
+    if fitted.interface_base.is_some() {
+        let (fields, methods) = fit_fields(records, &mut fitted.problems);
+        fitted.fields = Some(fields);
+        fitted.methods = Some(methods);
+    } else {
+        fitted
+            .problems
+            .push("member fitting requires a consistent class interface base".into());
+    }
 }
 
-fn fit_fields(records: &[(Walk, Vec<Change>)], problems: &mut Vec<String>) -> FittedFields {
+fn fit_fields(
+    records: &[(Walk, Vec<Change>)],
+    problems: &mut Vec<String>,
+) -> (FittedFields, FittedMethods) {
     let mut counts = Vec::new();
     let mut headers: [Vec<_>; 4] = Default::default();
     let mut attribute_names = Vec::new();
@@ -289,8 +298,8 @@ fn fit_fields(records: &[(Walk, Vec<Change>)], problems: &mut Vec<String>) -> Fi
         multi_classes: 0,
         multi_fields: 0,
     };
-    extend_fields(records, &mut fitted, access, attribute_lengths);
-    fitted
+    let methods = extend_fields(records, &mut fitted, access, attribute_lengths);
+    (fitted, methods)
 }
 
 fn extend_fields(
@@ -298,33 +307,45 @@ fn extend_fields(
     fitted: &mut FittedFields,
     mut access: Vec<(u64, u64)>,
     mut lengths: Vec<(u64, u64)>,
-) {
+) -> FittedMethods {
+    let mut method_evidence = Vec::new();
+    let mut method_masks = Vec::new();
     let (Some(count), Some(attributes), Some(descriptor), Some(name)) = (
         &fitted.count.chain,
         &fitted.attributes.chain,
         &fitted.descriptor.chain,
         &fitted.name.chain,
     ) else {
-        return;
+        return methods::fit(&[]);
     };
-    for (walk, _) in records {
-        let Some(matched) = walk
-            .class
-            .fields
-            .as_ref()
-            .and_then(|fields| fields.multiple.as_ref())
-            .and_then(|fields| {
-                fields.match_all(
-                    count,
-                    attributes,
-                    descriptor,
-                    name,
-                    fitted.attribute_name.chain.as_ref(),
-                )
-            })
-        else {
+    for (walk, changes) in records {
+        let Some(fields) = &walk.class.fields else {
             continue;
         };
+        let Some(section) = &fields.section else {
+            continue;
+        };
+        let Some(matched) = section.match_all(
+            count,
+            attributes,
+            descriptor,
+            name,
+            fitted.attribute_name.chain.as_ref(),
+        ) else {
+            continue;
+        };
+        method_evidence.extend(section.methods.as_ref());
+        if section
+            .methods
+            .as_ref()
+            .is_some_and(methods::Evidence::has_methods)
+        {
+            // Count (2 bytes), then the first method header (8 bytes).
+            method_masks.extend(method_mask(changes, fields.start + section.byte_len() + 10));
+        }
+        if matched.len() < 2 {
+            continue;
+        }
         fitted.multi_classes += 1;
         fitted.multi_fields += matched.len();
         for field in matched {
@@ -341,6 +362,25 @@ fn extend_fields(
         fitted.access = fit_one_masked(&access, 16, u64::from(FIELD_FLAGS));
         fitted.attribute_length = fit_one(&lengths, 32);
     }
+    let mut methods = methods::fit(&method_evidence);
+    if method_masks.len() >= 2 && method_masks.windows(2).all(|pair| pair[0] == pair[1]) {
+        methods.xor = method_masks.into_iter().next();
+    }
+    methods
+}
+
+fn method_mask(changes: &[Change], anchor: usize) -> Option<Mask> {
+    let mut at_anchor = changes.iter().filter(|change| change.cursor == anchor + 1);
+    let Kind::Rewrite { offset, old, new } = &at_anchor.next()?.kind else {
+        return None;
+    };
+    if at_anchor.next().is_some() || old.is_empty() || old.len() != new.len() {
+        return None;
+    }
+    Some(Mask {
+        offset: offset.checked_sub(anchor)?,
+        bytes: old.iter().zip(new).map(|(old, new)| old ^ new).collect(),
+    })
 }
 
 fn field_swaps(changes: &[Change], anchor: usize) -> impl Iterator<Item = Swap> + '_ {
@@ -370,7 +410,7 @@ pub(crate) fn before_fixups(length: u16) -> u16 {
     }
 }
 
-fn fit_one(pairs: &[(u64, u64)], width: u32) -> Fitted {
+pub(super) fn fit_one(pairs: &[(u64, u64)], width: u32) -> Fitted {
     fit_one_masked(pairs, width, (1 << width) - 1)
 }
 
@@ -569,7 +609,27 @@ pub const TAG_NAMES: [(&str, u8); 7] = [
 
 #[cfg(test)]
 mod tests {
-    use super::{Change, Kind, Swap, field_swaps};
+    use super::{Change, Kind, Mask, Swap, field_swaps, method_mask};
+
+    #[test]
+    fn method_mask_rejects_ambiguous_events() {
+        let event = Change {
+            cursor: 101,
+            kind: Kind::Rewrite {
+                offset: 140,
+                old: vec![0x11, 0x22],
+                new: vec![0x55, 0x44],
+            },
+        };
+        assert_eq!(
+            method_mask(std::slice::from_ref(&event), 100),
+            Some(Mask {
+                offset: 40,
+                bytes: vec![0x44, 0x66]
+            })
+        );
+        assert!(method_mask(&[event.clone(), event], 100).is_none());
+    }
 
     #[test]
     fn field_swap_uses_the_header_anchor_and_ignores_other_phases() {

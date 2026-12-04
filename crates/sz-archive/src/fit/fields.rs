@@ -2,14 +2,15 @@
 
 use std::collections::BTreeMap;
 
-use super::Chain;
+use super::{Chain, methods::Evidence};
 use crate::record::pool::UTF8;
 use crate::record::{FIELD_FLAGS, Pool};
 
 #[derive(Clone, Debug)]
-pub(super) struct Multiple {
+pub(super) struct Section {
     raw: Vec<u8>,
     reference: BTreeMap<(u16, u16), Field>,
+    pub methods: Option<Evidence>,
 }
 
 #[derive(Clone, Debug)]
@@ -24,13 +25,14 @@ pub(super) struct Matched {
     pub lengths: Vec<(u32, u32)>,
 }
 
-impl Multiple {
+impl Section {
+    pub fn byte_len(&self) -> usize {
+        self.raw.len()
+    }
+
     pub fn from_reference(raw: &[u8], plain: &[u8], pool: &Pool) -> Option<Self> {
         let mut cursor = plain;
         let count = word(&mut cursor)?;
-        if count < 2 {
-            return None;
-        }
         let mut reference = BTreeMap::new();
         for _ in 0..count {
             let flags = word(&mut cursor)? & FIELD_FLAGS;
@@ -56,8 +58,12 @@ impl Multiple {
                 return None;
             }
         }
-        let raw = raw.get(..plain.len() - cursor.len())?.to_vec();
-        Some(Self { raw, reference })
+        let (raw, remaining) = raw.split_at_checked(plain.len() - cursor.len())?;
+        Some(Self {
+            raw: raw.to_vec(),
+            reference,
+            methods: Evidence::from_slices(remaining, cursor, pool),
+        })
     }
 
     pub fn match_all(
@@ -122,7 +128,7 @@ fn dword(cursor: &mut &[u8]) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Multiple, Pool};
+    use super::{Pool, Section};
     use crate::fit::solve;
     use crate::record::pool::Entry;
 
@@ -148,7 +154,7 @@ mod tests {
         ]);
         let identity = solve(&[(0, 0), (1, 1)], 16).unwrap();
         let matched = |raw: &[u8]| {
-            Multiple::from_reference(raw, &plain, &pool)?.match_all(
+            Section::from_reference(raw, &plain, &pool)?.match_all(
                 &identity,
                 &identity,
                 &identity,
@@ -168,5 +174,29 @@ mod tests {
         raw[17] ^= 1;
         raw[21] = 3;
         assert!(matched(&raw).is_none());
+    }
+
+    #[test]
+    fn finds_method_count_after_a_field_attribute() {
+        let fields = [1_u16, 1, 1, 2, 1, 3, 0, 2, 0x1234, 7];
+        let record = [1_u16, 1, 2, 1, 1, 0, 2, 3, 0x1234, 9];
+        let plain = fields
+            .into_iter()
+            .flat_map(u16::to_be_bytes)
+            .collect::<Vec<_>>();
+        let raw = record
+            .into_iter()
+            .flat_map(u16::to_be_bytes)
+            .collect::<Vec<_>>();
+        let pool = Pool(vec![
+            Entry::Empty,
+            Entry::Utf8(b"field".to_vec()),
+            Entry::Utf8(b"I".to_vec()),
+            Entry::Utf8(b"ConstantValue".to_vec()),
+        ]);
+        let section = Section::from_reference(&raw, &plain, &pool).unwrap();
+        let found = super::super::methods::fit(&[section.methods.as_ref().unwrap()]);
+        assert_eq!(section.byte_len(), 18);
+        assert_eq!(found.count.chain.unwrap().apply(9), 7);
     }
 }

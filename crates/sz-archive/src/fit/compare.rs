@@ -66,6 +66,53 @@ pub fn compare(fitted: &FittedPool, format: &Format, tables: &Tables) -> Report 
         16,
     );
     let fields = fitted.fields.as_ref();
+    let methods = fitted.methods.as_ref();
+    for (place, candidate, saved) in [
+        (
+            "methods.count",
+            methods.map(|fit| &fit.count),
+            &format.methods.count,
+        ),
+        (
+            "methods.attributes",
+            methods.map(|fit| &fit.attributes),
+            &format.methods.attributes,
+        ),
+        (
+            "methods.descriptor",
+            methods.map(|fit| &fit.descriptor),
+            &format.methods.descriptor,
+        ),
+        (
+            "methods.flags",
+            methods.map(|fit| &fit.flags),
+            &format.methods.flags,
+        ),
+        (
+            "methods.name",
+            methods.map(|fit| &fit.name),
+            &format.methods.name,
+        ),
+        (
+            "methods.attribute_name",
+            methods.map(|fit| &fit.attribute_name),
+            &format.methods.attribute_name,
+        ),
+    ] {
+        formula(place, candidate, Some(saved), 16);
+    }
+    formula(
+        "methods.attribute_length",
+        methods.map(|fit| &fit.attribute_length),
+        Some(&format.methods.attribute_length),
+        32,
+    );
+    formula(
+        "code.max_locals",
+        methods.map(|fit| &fit.code_max_locals),
+        Some(&format.code.max_locals),
+        16,
+    );
     for (place, candidate, saved, width) in [
         (
             "fields.count",
@@ -234,10 +281,40 @@ pub fn compare(fitted: &FittedPool, format: &Format, tables: &Tables) -> Report 
         ));
     }
 
+    let known = format.class.hierarchy;
+    let (agrees, note) = fitted.class_hierarchy.as_ref().map_or_else(
+        || (false, "no unambiguous substitution observed".into()),
+        |found| {
+            let agrees = found.offset == known.offset
+                && found.width == known.width
+                && found
+                    .seen
+                    .iter()
+                    .all(|(&before, &after)| tables.hierarchy[usize::from(before)] == after);
+            (
+                agrees,
+                format!(
+                    "{} mappings seen at {:#x}+{}, saved at {:#x}+{}",
+                    found.seen.len(),
+                    found.offset,
+                    found.width,
+                    known.offset,
+                    known.width
+                ),
+            )
+        },
+    );
+    report.push(("class.hierarchy".into(), agrees, note));
+
     report.push(mask_line(
         "pool.entry_xor",
         fitted.entry_xor.as_ref(),
         Some(&saved.entry_xor),
+    ));
+    report.push(mask_line(
+        "methods.xor",
+        methods.and_then(|fit| fit.xor.as_ref()),
+        Some(&format.methods.xor),
     ));
     for key in union(fitted.xors.keys().copied(), saved.xors.keys().copied()) {
         report.push(mask_line(

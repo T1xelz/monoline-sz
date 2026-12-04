@@ -6,6 +6,8 @@ mod chain;
 mod compare;
 pub mod events;
 mod fields;
+mod hierarchy;
+mod methods;
 pub mod pool;
 pub mod walk;
 

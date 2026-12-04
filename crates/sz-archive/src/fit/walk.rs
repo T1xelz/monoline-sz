@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 
-use super::fields::Multiple;
+use super::fields::Section;
 use crate::record::pool::{
     CLASS, DOUBLE, Entry, FIELD, FLOAT, INTEGER, INTERFACE_METHOD, LONG, METHOD, NAME_AND_TYPE,
     STRING, UTF8,
@@ -81,7 +81,7 @@ pub struct FieldEvidence {
     /// Attribute count, descriptor index, name index and masked access flags.
     pub single: Option<[(u16, u16); 4]>,
     pub attribute: Option<FieldAttribute>,
-    pub(super) multiple: Option<Multiple>,
+    pub(super) section: Option<Section>,
 }
 
 /// A single field attribute whose payload agrees with the plain class.
@@ -225,7 +225,7 @@ pub fn walk(scalars: &[u8], class: &[u8]) -> Result<Walk> {
     let plain_body = &class[8 + plain_pool_size..];
     let mut class = class_header(&scalars[cursor..], plain_body)?;
     if let Some(fields) = &mut class.fields {
-        fields.multiple = Multiple::from_reference(
+        fields.section = Section::from_reference(
             &scalars[cursor + fields.start..],
             &plain_body[fields.start..],
             &plain,
@@ -316,7 +316,7 @@ fn field_evidence(start: usize, raw: Option<&[u8]>, plain: Option<&[u8]>) -> Opt
         count,
         single,
         attribute,
-        multiple: None,
+        section: None,
     })
 }
 
