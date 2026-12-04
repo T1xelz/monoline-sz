@@ -54,6 +54,16 @@ pub struct PairFormat {
     pub outputs: [(usize, Fitted); 2],
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct FittedFields {
+    pub count: Fitted,
+    pub attributes: Fitted,
+    pub descriptor: Fitted,
+    pub name: Fitted,
+    pub attribute_name: Fitted,
+    pub attribute_length: Fitted,
+}
+
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct FittedPool {
     pub records: usize,
@@ -67,6 +77,7 @@ pub struct FittedPool {
     pub class_interface: Option<Fitted>,
     pub this_word: Option<u16>,
     pub interface_base: Option<u16>,
+    pub fields: Option<FittedFields>,
     /// Before the parser's fixups (docs/record-format.md).
     pub utf8_length: Option<Fitted>,
     pub integer: Option<Fitted>,
@@ -187,6 +198,13 @@ pub fn fit(records: &[(Walk, Vec<Change>)]) -> FittedPool {
     fitted.class_super = Some(super_index);
     fitted.class_interface = Some(interfaces);
     fit_class_constants(records, &mut fitted);
+    if fitted.interface_base.is_some() {
+        fitted.fields = Some(fit_fields(records));
+    } else {
+        fitted
+            .problems
+            .push("field fitting requires a consistent class interface base".into());
+    }
     fitted.utf8_length = Some(fit_one(&pairs.utf8, 16));
     fitted.integer = Some(fit_one(&pairs.integer, 32));
     fitted.class = fit_each(&pairs.class, 16);
@@ -216,6 +234,38 @@ fn fit_class_constants(records: &[(Walk, Vec<Change>)], fitted: &mut FittedPool)
     };
     fitted.this_word = constant("this_word", |walk| walk.class.this_word);
     fitted.interface_base = constant("interface_word", |walk| walk.class.interface_base);
+}
+
+fn fit_fields(records: &[(Walk, Vec<Change>)]) -> FittedFields {
+    let mut counts = Vec::new();
+    let mut headers: [Vec<_>; 3] = Default::default();
+    let mut attribute_names = Vec::new();
+    let mut attribute_lengths = Vec::new();
+    let widen = |(raw, plain)| (u64::from(raw), u64::from(plain));
+    for (walk, _) in records {
+        let Some(fields) = &walk.class.fields else {
+            continue;
+        };
+        counts.push(widen(fields.count));
+        if let Some(single) = fields.single {
+            for (pairs, word) in headers.iter_mut().zip(single) {
+                pairs.push(widen(word));
+            }
+        }
+        if let Some(attribute) = &fields.attribute {
+            attribute_names.push(widen(attribute.name));
+            attribute_lengths.push((u64::from(attribute.length.0), u64::from(attribute.length.1)));
+        }
+    }
+    let [attributes, descriptor, name] = headers.map(|pairs| fit_one(&pairs, 16));
+    FittedFields {
+        count: fit_one(&counts, 16),
+        attributes,
+        descriptor,
+        name,
+        attribute_name: fit_one(&attribute_names, 16),
+        attribute_length: fit_one(&attribute_lengths, 32),
+    }
 }
 
 /// The length before the parser's fixups: the inverse of `record::pool::utf8_length`.

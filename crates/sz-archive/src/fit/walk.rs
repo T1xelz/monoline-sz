@@ -68,6 +68,23 @@ pub struct ClassHeader {
     pub interface_base: u16,
     pub super_index: Option<(u16, u16)>,
     pub interfaces: Vec<(u16, u16)>,
+    pub fields: Option<FieldEvidence>,
+}
+
+/// Field count and the unambiguous header pairing for a one-field class.
+#[derive(Clone, Debug)]
+pub struct FieldEvidence {
+    pub count: (u16, u16),
+    /// Attribute count, descriptor index and name index, in that order.
+    pub single: Option<[(u16, u16); 3]>,
+    pub attribute: Option<FieldAttribute>,
+}
+
+/// A single field attribute whose payload agrees with the plain class.
+#[derive(Clone, Debug)]
+pub struct FieldAttribute {
+    pub length: (u32, u32),
+    pub name: (u16, u16),
 }
 
 /// Constant kinds that are easy to miss when sampling only by record size.
@@ -201,11 +218,21 @@ pub fn walk(scalars: &[u8], class: &[u8]) -> Result<Walk> {
         };
     }
 
+    let class = class_header(&scalars[cursor..], &class[8 + plain_pool_size..])?;
+    if let Some(fields) = &class.fields {
+        if let Some([_, (_, descriptor), (_, name)]) = fields.single {
+            plain.check(descriptor, UTF8)?;
+            plain.check(name, UTF8)?;
+        }
+        if let Some(attribute) = &fields.attribute {
+            plain.check(attribute.name.1, UTF8)?;
+        }
+    }
     Ok(Walk {
         header,
         entries,
         end: cursor,
-        class: class_header(&scalars[cursor..], &class[8 + plain_pool_size..])?,
+        class,
     })
 }
 
@@ -226,6 +253,7 @@ fn class_header(raw: &[u8], plain: &[u8]) -> Result<ClassHeader> {
             Error::Record("class header interface count cannot fit the record word".into())
         })?;
     let super_index = word(plain, 4)?;
+    let fields_offset = 8 + usize::from(count) * 2;
     Ok(ClassHeader {
         flags: (word(raw, 0)?, word(plain, 0)?),
         this_word: word(raw, 4)?,
@@ -237,6 +265,54 @@ fn class_header(raw: &[u8], plain: &[u8]) -> Result<ClassHeader> {
                 Ok((word(raw, offset)?, word(plain, offset)?))
             })
             .collect::<Result<_>>()?,
+        fields: field_evidence(raw.get(fields_offset..), plain.get(fields_offset..)),
+    })
+}
+
+fn field_evidence(raw: Option<&[u8]>, plain: Option<&[u8]>) -> Option<FieldEvidence> {
+    let raw = raw?;
+    let plain = plain?;
+    let word = |bytes: &[u8], offset| {
+        let pair: [u8; 2] = bytes.get(offset..offset + 2)?.try_into().ok()?;
+        Some(u16::from_be_bytes(pair))
+    };
+    let count = (word(raw, 0)?, word(plain, 0)?);
+    // The next eight bytes are a header only if the class actually has a field.
+    // With multiple fields their order need not match the recovered class.
+    let single = if count.1 == 1 && raw.len() >= 10 && plain.len() >= 10 {
+        Some([
+            (word(raw, 2)?, word(plain, 8)?),
+            (word(raw, 4)?, word(plain, 6)?),
+            (word(raw, 6)?, word(plain, 4)?),
+        ])
+    } else {
+        None
+    };
+    let attribute = if single.is_some_and(|header| header[0].1 == 1) {
+        field_attribute(raw.get(10..)?, plain.get(10..)?)
+    } else {
+        None
+    };
+    Some(FieldEvidence {
+        count,
+        single,
+        attribute,
+    })
+}
+
+fn field_attribute(raw: &[u8], plain: &[u8]) -> Option<FieldAttribute> {
+    let raw_length = u32::from_be_bytes(raw.get(..4)?.try_into().ok()?);
+    let length = u32::from_be_bytes(plain.get(2..6)?.try_into().ok()?);
+    let end = usize::try_from(length).ok()?.checked_add(6)?;
+    if length == 0 || raw.get(6..end)? != plain.get(6..end)? {
+        return None;
+    }
+    Some(FieldAttribute {
+        length: (raw_length, length),
+        name: (
+            u16::from_be_bytes(raw.get(4..6)?.try_into().ok()?),
+            u16::from_be_bytes(plain.get(..2)?.try_into().ok()?),
+        ),
     })
 }
 
@@ -258,7 +334,7 @@ pub const NUMBER_TAGS: [u8; 2] = [INTEGER, FLOAT];
 
 #[cfg(test)]
 mod tests {
-    use super::class_header;
+    use super::{class_header, field_attribute, field_evidence};
 
     #[test]
     fn aligns_class_words_and_checks_the_interface_list() {
@@ -271,5 +347,42 @@ mod tests {
         assert_eq!(header.super_index, Some((0x3456, 4)));
         assert_eq!(header.interfaces, [(0x7788, 6)]);
         assert!(class_header(&raw[..9], &plain).is_err());
+    }
+
+    #[test]
+    fn field_evidence_pairs_words_only_for_one_field() {
+        let raw = [0x12, 0x34, 0x23, 0x45, 0x34, 0x56, 0x45, 0x67, 0, 0];
+        let mut plain = [0, 1, 0, 1, 0, 2, 0, 3, 0, 4];
+        let evidence = field_evidence(Some(&raw), Some(&plain)).unwrap();
+        assert_eq!(evidence.count, (0x1234, 1));
+        assert_eq!(
+            evidence.single,
+            Some([(0x2345, 4), (0x3456, 3), (0x4567, 2)])
+        );
+        assert!(
+            field_evidence(Some(&raw[..6]), Some(&plain))
+                .unwrap()
+                .single
+                .is_none()
+        );
+        plain[1] = 2;
+        assert!(
+            field_evidence(Some(&raw), Some(&plain))
+                .unwrap()
+                .single
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn attribute_evidence_requires_a_complete_matching_payload() {
+        let raw = [0x12, 0x34, 0x56, 0x78, 0x90, 0xab, 0xcd, 0xef];
+        let mut plain = [0, 3, 0, 0, 0, 2, 0xcd, 0xef];
+        let attribute = field_attribute(&raw, &plain).unwrap();
+        assert_eq!(attribute.name, (0x90ab, 3));
+        assert_eq!(attribute.length, (0x1234_5678, 2));
+        assert!(field_attribute(&raw[..7], &plain).is_none());
+        plain[7] = 0;
+        assert!(field_attribute(&raw, &plain).is_none());
     }
 }

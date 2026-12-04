@@ -65,6 +65,47 @@ pub fn compare(fitted: &FittedPool, format: &Format, tables: &Tables) -> Report 
         Some(&format.class.interface),
         16,
     );
+    let fields = fitted.fields.as_ref();
+    for (place, candidate, saved, width) in [
+        (
+            "fields.count",
+            fields.map(|fields| &fields.count),
+            &format.fields.count,
+            16,
+        ),
+        (
+            "fields.attributes",
+            fields.map(|fields| &fields.attributes),
+            &format.fields.attributes,
+            16,
+        ),
+        (
+            "fields.descriptor",
+            fields.map(|fields| &fields.descriptor),
+            &format.fields.descriptor,
+            16,
+        ),
+        (
+            "fields.name",
+            fields.map(|fields| &fields.name),
+            &format.fields.name,
+            16,
+        ),
+        (
+            "fields.attribute_name",
+            fields.map(|fields| &fields.attribute_name),
+            &format.fields.attribute_name,
+            16,
+        ),
+        (
+            "fields.attribute_length",
+            fields.map(|fields| &fields.attribute_length),
+            &format.fields.attribute_length,
+            32,
+        ),
+    ] {
+        formula(place, candidate, Some(saved), width);
+    }
     formula(
         "pool.integer",
         fitted.integer.as_ref(),
@@ -303,9 +344,19 @@ fn differing(
     let words: Vec<u64> = if width == 16 {
         (0..=u64::from(u16::MAX)).collect()
     } else {
-        (0..SAMPLES_32)
+        let largest = largest.min(u64::from(u32::MAX));
+        let count = (largest + 1).min(SAMPLES_32);
+        let from_outputs = (0..count).map(|index| {
+            let output = index * largest / (count - 1).max(1);
+            u64::from(saved.invert32(u32::try_from(output).unwrap_or_default()))
+        });
+        let mut words: Vec<_> = (0..SAMPLES_32)
             .map(|index| index.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32)
-            .collect()
+            .chain(from_outputs)
+            .collect();
+        words.sort_unstable();
+        words.dedup();
+        words
     };
     let (mut within, mut all) = (0, 0);
     for word in words {
@@ -386,5 +437,17 @@ mod tests {
         assert!(!formula_line("test", Some(&fitted), Some(&saved), 16, &|_| true).1);
         fitted.missed = 0;
         assert!(formula_line("test", Some(&fitted), Some(&saved), 16, &|_| true).1);
+    }
+
+    #[test]
+    fn narrow_32_bit_output_ranges_are_checked() {
+        let saved = Formula::parse("xor 0xc018a73d").unwrap();
+        let fitted = Fitted {
+            chain: solve(&[(0, 0), (1, 1)], 32),
+            pairs: 2,
+            missed: 0,
+            largest: 2,
+        };
+        assert!(!formula_line("test", Some(&fitted), Some(&saved), 32, &|_| true).1);
     }
 }
