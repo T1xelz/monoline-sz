@@ -18,8 +18,8 @@ use rayon::prelude::*;
 use serde_json::{Value, json};
 use sz_archive::fit::events::{Change, changes, parsed};
 use sz_archive::fit::walk::{Walk, rare_tags, walk};
-use sz_archive::fit::{compare, pool};
-use sz_archive::{Cipher, Container, Format};
+use sz_archive::fit::{Report, compare, pool};
+use sz_archive::{Cipher, Container, Format, Tables};
 use sz_jvm::{INSTRUCTIONS_PER_BYTE, Parser};
 
 use crate::format::Game;
@@ -46,6 +46,10 @@ pub struct Fit {
     /// Save a JSON report with candidates and evidence counts. Creates a new file.
     #[arg(long)]
     report: Option<PathBuf>,
+
+    /// Fail unless the requested number of records all trace and walk.
+    #[arg(long)]
+    require_all: bool,
 }
 
 /// Runs of the parser on one record before it counts as failed.
@@ -68,14 +72,17 @@ pub fn run(arguments: &Fit) -> Result<()> {
     );
 
     let done = AtomicUsize::new(0);
-    let traced: Vec<_> = chosen
+    let trace_one = |parser: &Parser<'_>, (name, entry_name): &(String, String)| {
+        trace(parser, &classes, &plain, &cipher, name, entry_name)
+            .map_err(|error| format!("{name}: {error:#}"))
+    };
+    let mut traced: Vec<_> = chosen
         .par_iter()
         .map_init(
             || Parser::new(&process, &jvm, entry).map_err(|error| error.to_string()),
-            |parser, (name, entry_name)| {
+            |parser, record| {
                 let parser = parser.as_ref().map_err(Clone::clone)?;
-                let traced = trace(parser, &classes, &plain, &cipher, name, entry_name)
-                    .map_err(|error| format!("{name}: {error:#}"));
+                let traced = trace_one(parser, record);
                 let count = done.fetch_add(1, Ordering::Relaxed) + 1;
                 if count.is_multiple_of(10) {
                     println!(
@@ -87,6 +94,14 @@ pub fn run(arguments: &Fit) -> Result<()> {
             },
         )
         .collect();
+    let retried = traced.iter().filter(|result| result.is_err()).count();
+    if retried > 0 {
+        println!("retrying {retried} failed records serially");
+        retry_failures(&mut traced, &chosen, |record| {
+            let parser = Parser::new(&process, &jvm, entry).map_err(|error| error.to_string())?;
+            trace_one(&parser, record)
+        });
+    }
 
     let mut records = Vec::new();
     let mut failed = Vec::new();
@@ -114,26 +129,7 @@ pub fn run(arguments: &Fit) -> Result<()> {
         println!("  problem: {problem}");
     }
 
-    let comparison = match Format::load(&client.data.join("formats"), &jvm_sha256) {
-        Ok(saved) => {
-            let report = compare(&fitted, &saved, &tables);
-            let same = report.iter().filter(|(_, same, _)| *same).count();
-            println!(
-                "compared with the saved format: {same} of {} places agree",
-                report.len()
-            );
-            for (place, same, note) in &report {
-                let mark = if *same { "  " } else { "! " };
-                println!("{mark}{place}: {note}");
-            }
-            Some(report)
-        }
-        Err(sz_archive::Error::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {
-            println!("no saved format to compare with for {jvm_sha256}");
-            None
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let comparison = compare_saved(&client.data.join("formats"), &jvm_sha256, &fitted, &tables)?;
     if let Some(path) = &arguments.report {
         write_report(
             path,
@@ -146,6 +142,8 @@ pub fn run(arguments: &Fit) -> Result<()> {
                 "record_limit": arguments.records,
                 "largest_record": arguments.largest,
                 "chosen_classes": chosen.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+                "retried_records": retried,
+                "recovered_records": retried - failed.len(),
                 "failures": failed,
                 "fit": fitted,
                 "comparison": comparison,
@@ -153,7 +151,55 @@ pub fn run(arguments: &Fit) -> Result<()> {
         )?;
         println!("saved fit report to {}", path.display());
     }
+    if arguments.require_all && records.len() != arguments.records.get() {
+        bail!(
+            "walked {} of {} requested records ({} selected)",
+            records.len(),
+            arguments.records,
+            chosen.len()
+        );
+    }
     Ok(())
+}
+
+fn retry_failures<T, R>(
+    results: &mut [Result<R, String>],
+    requests: &[T],
+    mut retry: impl FnMut(&T) -> Result<R, String>,
+) {
+    for (result, request) in results.iter_mut().zip(requests) {
+        if let Err(first) = result {
+            *result = retry(request).map_err(|last| format!("{first}; serial retry: {last}"));
+        }
+    }
+}
+
+fn compare_saved(
+    directory: &Path,
+    jvm_sha256: &str,
+    fitted: &pool::FittedPool,
+    tables: &Tables,
+) -> Result<Option<Report>> {
+    match Format::load(directory, jvm_sha256) {
+        Ok(saved) => {
+            let report = compare(fitted, &saved, tables);
+            let same = report.iter().filter(|(_, same, _)| *same).count();
+            println!(
+                "compared with the saved format: {same} of {} places agree",
+                report.len()
+            );
+            for (place, same, note) in &report {
+                let mark = if *same { "  " } else { "! " };
+                println!("{mark}{place}: {note}");
+            }
+            Ok(Some(report))
+        }
+        Err(sz_archive::Error::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {
+            println!("no saved format to compare with for {jvm_sha256}");
+            Ok(None)
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn write_report(path: &Path, report: &Value) -> Result<()> {
@@ -315,7 +361,7 @@ fn trace(
 
 #[cfg(test)]
 mod tests {
-    use super::{Candidate, sample, write_report};
+    use super::{Candidate, retry_failures, sample, write_report};
     use serde_json::json;
 
     #[test]
@@ -348,5 +394,28 @@ mod tests {
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(saved, report);
+    }
+
+    #[test]
+    fn retries_only_failures_and_preserves_sample_order() {
+        let mut results = [Err("first".into()), Ok(20), Err("initial".into())];
+        let mut attempted = Vec::new();
+        retry_failures(&mut results, &[10, 20, 30], |&request| {
+            attempted.push(request);
+            if request == 10 {
+                Ok(request)
+            } else {
+                Err("still failed".into())
+            }
+        });
+        assert_eq!(attempted, [10, 30]);
+        assert_eq!(
+            results,
+            [
+                Ok(10),
+                Ok(20),
+                Err("initial; serial retry: still failed".into())
+            ]
+        );
     }
 }
