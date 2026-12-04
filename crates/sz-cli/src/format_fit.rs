@@ -76,7 +76,7 @@ pub fn run(arguments: &Fit) -> Result<()> {
                 let traced = trace(parser, &classes, &plain, &cipher, name, entry_name)
                     .map_err(|error| format!("{name}: {error:#}"));
                 let count = done.fetch_add(1, Ordering::Relaxed) + 1;
-                if count % 10 == 0 {
+                if count.is_multiple_of(10) {
                     println!(
                         "  {count} traced ({:.0} s)",
                         started.elapsed().as_secs_f64()

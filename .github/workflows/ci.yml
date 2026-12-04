@@ -42,7 +42,15 @@ jobs:
 
       - name: Tests (deobfuscator, remapper)
         working-directory: jvm
-        run: ./gradlew test
+        run: .\gradlew.bat test
+
+      - name: Upload JVM test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jvm-test-reports
+          path: jvm/*/build/test-results/test/TEST-*.xml
+          if-no-files-found: ignore
 
   native:
     runs-on: windows-latest

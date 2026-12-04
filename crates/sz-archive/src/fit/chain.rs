@@ -108,7 +108,12 @@ pub fn solve_most(pairs: &[(u64, u64)], width: u32) -> Option<(Chain, usize)> {
 
 /// The simplest chain whose constants fit `search` and that misses at most
 /// `allowed` of `pairs`.
-fn search(search: &[(u64, u64)], pairs: &[(u64, u64)], width: u32, allowed: usize) -> Option<Chain> {
+fn search(
+    search: &[(u64, u64)],
+    pairs: &[(u64, u64)],
+    width: u32,
+    allowed: usize,
+) -> Option<Chain> {
     let mut best: Option<Chain> = None;
 
     for pattern in PATTERNS {
