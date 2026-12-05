@@ -16,7 +16,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use serde_json::{Value, json};
-use sz_archive::fit::events::{Change, changes, parsed};
+use sz_archive::fit::events::{Change, changes, parsed, scalar_read_end};
 use sz_archive::fit::walk::{Walk, rare_tags, walk};
 use sz_archive::fit::{Report, compare, method_flag_values, pool};
 use sz_archive::{Cipher, Container, Format, Tables};
@@ -34,6 +34,10 @@ pub struct Fit {
     /// The same classes in plain form: a jar of sz live dump --all.
     #[arg(long)]
     plain: PathBuf,
+
+    /// Archive of encrypted records. Defaults to classes.jar in the client folder.
+    #[arg(long)]
+    archive: Option<PathBuf>,
 
     /// Records to trace; more see more variants.
     #[arg(long, default_value = "200")]
@@ -55,6 +59,10 @@ pub struct Fit {
     #[arg(long)]
     method_flags: bool,
 
+    /// Train method flags on earlier fit reports and verify on other classes.
+    #[arg(long)]
+    method_training: Vec<PathBuf>,
+
     /// Fail unless the requested number of records all trace and walk.
     #[arg(long)]
     require_all: bool,
@@ -69,15 +77,16 @@ pub fn run(arguments: &Fit) -> Result<()> {
     let (process, jvm, jvm_sha256, tables) = arguments.game.open()?;
     let entry = arguments.game.parser_entry(&jvm_sha256)?;
     let cipher = Cipher::new(&tables.cipher)?;
-    let classes = Container::open(&client.game.join("classes.jar"))?;
+    let archive = arguments
+        .archive
+        .clone()
+        .unwrap_or_else(|| client.game.join("classes.jar"));
+    let classes = Container::open(&archive)?;
     let plain = Container::open(&arguments.plain)?;
 
-    let chosen = choose(&classes, &plain, &cipher, arguments)?;
-    println!(
-        "tracing {} records of classes.jar that are in {}",
-        chosen.len(),
-        arguments.plain.display()
-    );
+    let training = MethodTraining::load(&arguments.method_training, &jvm_sha256)?;
+    let chosen = choose(&classes, &plain, &cipher, arguments, training.classes)?;
+    print_selection(chosen.len(), &archive, &arguments.plain);
 
     let done = AtomicUsize::new(0);
     let trace_one = |parser: &Parser<'_>, (name, entry_name): &(String, String)| {
@@ -124,7 +133,7 @@ pub fn run(arguments: &Fit) -> Result<()> {
         bail!("no record could be traced and walked");
     }
 
-    let fitted = pool::fit(&records);
+    let fitted = fit_with_flags(&records, &training.pairs)?;
     for problem in &fitted.problems {
         println!("  problem: {problem}");
     }
@@ -138,11 +147,13 @@ pub fn run(arguments: &Fit) -> Result<()> {
                 "jvm_sha256": jvm_sha256,
                 "parser_entry": entry,
                 "plain_jar": arguments.plain,
-                "classes_jar": client.game.join("classes.jar"),
+                "classes_jar": arguments.archive.is_none().then_some(&archive),
+                "record_archive": archive,
                 "record_limit": arguments.records,
                 "largest_record": arguments.largest,
                 "excluded_sample": arguments.exclude_sample,
                 "sample_method_flags": arguments.method_flags,
+                "method_training": arguments.method_training,
                 "chosen_classes": chosen.iter().map(|(name, _)| name).collect::<Vec<_>>(),
                 "retried_records": retried,
                 "recovered_records": retried - failed.len(),
@@ -153,15 +164,55 @@ pub fn run(arguments: &Fit) -> Result<()> {
         )?;
         println!("saved fit report to {}", path.display());
     }
-    if arguments.require_all && records.len() != arguments.records.get() {
+    validate_run(arguments, records.len(), chosen.len(), &fitted)
+}
+
+fn validate_run(
+    arguments: &Fit,
+    walked: usize,
+    selected: usize,
+    fitted: &pool::FittedPool,
+) -> Result<()> {
+    if arguments.require_all && walked != arguments.records.get() {
         bail!(
             "walked {} of {} requested records ({} selected)",
-            records.len(),
+            walked,
             arguments.records,
-            chosen.len()
+            selected
         );
     }
+    if !arguments.method_training.is_empty()
+        && fitted
+            .methods
+            .as_ref()
+            .is_some_and(|methods| methods.flags.missed > 0)
+    {
+        bail!("method flag formula disagrees with holdout observations");
+    }
     Ok(())
+}
+
+fn fit_with_flags(
+    records: &[(Walk, Vec<Change>)],
+    training: &BTreeSet<(u16, u16)>,
+) -> Result<pool::FittedPool> {
+    let mut fitted = pool::fit(records);
+    if !training.is_empty() {
+        fitted
+            .methods
+            .as_mut()
+            .context("no method evidence in the held-out records")?
+            .verify_flags(training)?;
+    }
+    Ok(fitted)
+}
+
+fn print_selection(count: usize, archive: &Path, plain: &Path) {
+    println!(
+        "tracing {count} records of {} that are in {}",
+        archive.display(),
+        plain.display()
+    );
 }
 
 fn print_progress(records: usize, failed: &[String], started: Instant) {
@@ -249,24 +300,73 @@ struct PreviousSample {
     chosen_classes: HashSet<String>,
 }
 
-/// Records of classes.jar whose class is in the plain jar.
+#[derive(Default)]
+struct MethodTraining {
+    classes: HashSet<String>,
+    pairs: BTreeSet<(u16, u16)>,
+}
+
+#[derive(serde::Deserialize)]
+struct TrainingReport {
+    version: u8,
+    jvm_sha256: String,
+    chosen_classes: HashSet<String>,
+    fit: TrainingFit,
+}
+
+#[derive(serde::Deserialize)]
+struct TrainingFit {
+    methods: TrainingMethods,
+}
+
+#[derive(serde::Deserialize)]
+struct TrainingMethods {
+    flag_pairs: BTreeSet<(u16, u16)>,
+}
+
+impl MethodTraining {
+    fn load(paths: &[PathBuf], sha: &str) -> Result<Self> {
+        let mut training = Self::default();
+        for path in paths {
+            let bytes = std::fs::read(path)
+                .with_context(|| format!("read method training report {}", path.display()))?;
+            let report: TrainingReport = serde_json::from_slice(&bytes)
+                .with_context(|| format!("invalid method training report {}", path.display()))?;
+            if report.version != 1
+                || report.jvm_sha256 != sha
+                || report.chosen_classes.is_empty()
+                || report.fit.methods.flag_pairs.is_empty()
+            {
+                bail!(
+                    "invalid method observations or wrong JVM build in {}",
+                    path.display()
+                );
+            }
+            training.classes.extend(report.chosen_classes);
+            training.pairs.extend(report.fit.methods.flag_pairs);
+        }
+        Ok(training)
+    }
+}
+
+/// Encrypted archive records whose class is in the plain jar.
 fn choose(
     classes: &Container,
     plain: &Container,
     cipher: &Cipher,
     arguments: &Fit,
+    mut excluded: HashSet<String>,
 ) -> Result<Vec<(String, String)>> {
     let records: HashSet<String> = classes.record_names()?.into_iter().collect();
-    let excluded = match &arguments.exclude_sample {
-        Some(path) => {
-            let bytes = std::fs::read(path)
-                .with_context(|| format!("read sample report {}", path.display()))?;
+    if let Some(path) = &arguments.exclude_sample {
+        let bytes = std::fs::read(path)
+            .with_context(|| format!("read sample report {}", path.display()))?;
+        excluded.extend(
             serde_json::from_slice::<PreviousSample>(&bytes)
                 .with_context(|| format!("invalid sample report {}", path.display()))?
-                .chosen_classes
-        }
-        None => HashSet::new(),
-    };
+                .chosen_classes,
+        );
+    }
     let mut candidates = Vec::new();
     let mut unsupported = 0;
     for file in plain.names()? {
@@ -394,7 +494,8 @@ fn trace(
                     bail!("the parser did not return");
                 }
                 let changes = changes(&record.stream, &traced.accesses);
-                let walk = walk(&cipher.scalars(&parsed(&record.stream, &changes)), &class)?;
+                let walk = walk(&cipher.scalars(&parsed(&record.stream, &changes)), &class)?
+                    .with_scalar_read_end(scalar_read_end(&traced.accesses));
                 Ok((walk, changes))
             });
         match attempt {

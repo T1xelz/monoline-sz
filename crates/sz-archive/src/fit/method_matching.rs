@@ -30,6 +30,7 @@ impl Table {
     pub fn match_all(
         &self,
         base: usize,
+        read_end: Option<usize>,
         changes: &[Change],
         fitted: &FittedMethods,
     ) -> Option<Vec<Matched<'_>>> {
@@ -45,6 +46,11 @@ impl Table {
         if anchors.len() != self.reference.len()
             || anchors.first() != Some(&10)
             || !anchors.windows(2).all(|pair| pair[0] < pair[1])
+            || read_end.is_some_and(|read_end| {
+                anchors
+                    .last()
+                    .is_some_and(|last| base + last + 2 > read_end)
+            })
         {
             return None;
         }
@@ -86,6 +92,7 @@ impl Table {
     pub fn match_sequential(
         &self,
         base: usize,
+        read_end: Option<usize>,
         changes: &[Change],
         fitted: &FittedMethods,
     ) -> Option<Vec<Matched<'_>>> {
@@ -104,6 +111,9 @@ impl Table {
         let mut found = Vec::new();
         for _ in 0..self.reference.len() {
             let end = cursor + 8;
+            if read_end.is_some_and(|read_end| base + end + 2 > read_end) {
+                return None;
+            }
             let header = self.raw.get(cursor..end)?;
             let key = (
                 apply(name, word(header, 6)?)?,
@@ -207,6 +217,17 @@ mod tests {
     use super::{Attribute, Change, Kind, Mask, Method, Table};
     use crate::fit::{methods, solve};
 
+    fn event(end: usize) -> Change {
+        Change {
+            cursor: end + 1,
+            kind: Kind::Rewrite {
+                offset: end + 3,
+                old: vec![0x10],
+                new: vec![0x01],
+            },
+        }
+    }
+
     #[test]
     fn adjacent_verified_headers_bound_the_first_attribute() {
         let xor = Mask {
@@ -258,22 +279,21 @@ mod tests {
             ]
             .into(),
         );
-        let event = |end: usize| Change {
-            cursor: end + 1,
-            kind: Kind::Rewrite {
-                offset: end + 3,
-                old: vec![0x10],
-                new: vec![0x01],
-            },
-        };
         let changes = [event(110), event(126)];
-        let matched = table.match_all(100, &changes, &fitted).unwrap();
+        let matched = table.match_all(100, Some(128), &changes, &fitted).unwrap();
         let (body, _, bounded) = matched[0].single_attribute.unwrap();
         assert!(bounded);
         assert_eq!(&body[6..], &[0xca, 0xfe]);
         assert_eq!(matched[1].flags, (0x1234, 4));
-        assert!(table.match_all(100, &changes[..1], &fitted).is_none());
-        let sequential = table.match_sequential(100, &changes[..1], &fitted).unwrap();
+        assert!(table.match_all(100, Some(127), &changes, &fitted).is_none());
+        assert!(
+            table
+                .match_all(100, Some(128), &changes[..1], &fitted)
+                .is_none()
+        );
+        let sequential = table
+            .match_sequential(100, Some(128), &changes[..1], &fitted)
+            .unwrap();
         assert_eq!(
             sequential
                 .iter()
@@ -283,19 +303,24 @@ mod tests {
         );
         assert!(
             table
-                .match_sequential(100, &[event(110), event(120)], &fitted)
+                .match_sequential(100, Some(128), &[event(110), event(120)], &fitted)
                 .is_none()
         );
         let mut damaged = table.clone();
         damaged.raw[17] ^= 0x80;
         assert!(
             damaged
-                .match_sequential(100, &changes[..1], &fitted)
+                .match_sequential(100, Some(128), &changes[..1], &fitted)
                 .is_none()
         );
         assert!(
             table
-                .match_all(100, &[event(110), event(120), event(126)], &fitted)
+                .match_all(
+                    100,
+                    Some(128),
+                    &[event(110), event(120), event(126)],
+                    &fitted
+                )
                 .is_none()
         );
     }

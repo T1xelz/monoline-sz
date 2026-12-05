@@ -36,31 +36,43 @@ pub enum Kind {
     },
 }
 
+/// Exclusive end of contiguous parser reads, ignoring look-ahead mutations.
+#[must_use]
+pub fn scalar_read_end(accesses: &[Access]) -> usize {
+    let mut cursor = None;
+    for (index, access) in accesses.iter().enumerate() {
+        advance(&mut cursor, access, accesses.get(index + 1));
+    }
+    cursor.map_or(0, |end| end + 1)
+}
+
+fn advance(cursor: &mut Option<usize>, access: &Access, next: Option<&Access>) {
+    if let Access::Read { offset, size } = access
+        && *size != 0
+        && *offset <= cursor.unwrap_or(0).saturating_add(STEP)
+        && !matches!(next, Some(Access::Write { offset: at, .. }) if at == offset)
+        && let Some(end) = offset.checked_add(*size)
+    {
+        *cursor = Some(cursor.unwrap_or(0).max(end - 1));
+    }
+}
+
 /// The changes in `accesses` (the parse, after decryption) of `stream`, in order.
 #[must_use]
 pub fn changes(stream: &[u8], accesses: &[Access]) -> Vec<Change> {
     let mut bytes = stream.to_vec();
-    let mut cursor = 0;
+    let mut cursor = None;
     let mut runs: Vec<Run> = Vec::new();
 
     let mut index = 0;
     while index < accesses.len() {
         match &accesses[index] {
-            Access::Read { offset, size } => {
-                let written_next = matches!(
-                    accesses.get(index + 1),
-                    Some(Access::Write { offset: next, .. }) if next == offset
-                );
-                // The cursor moves byte by byte; a plain read far ahead is
-                // one side of a change that writes later (a swap).
-                if !written_next && *offset <= cursor + STEP {
-                    cursor = cursor.max(offset + size - 1);
-                }
-            }
+            Access::Read { .. } => advance(&mut cursor, &accesses[index], accesses.get(index + 1)),
             Access::Write {
                 offset,
                 bytes: written,
             } => {
+                let cursor = cursor.unwrap_or(0);
                 let end = (offset + written.len()).min(bytes.len());
                 // Only changes ahead of the cursor: after the parse the parser
                 // also writes over bytes it has read (the class name).
@@ -201,7 +213,23 @@ fn merge_swaps(runs: Vec<Run>) -> Vec<Change> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Access, Change, Kind, changes};
+    use super::{Access, Change, Kind, changes, scalar_read_end};
+
+    #[test]
+    fn distant_reads_and_writes_do_not_advance_the_scalar_end() {
+        let accesses = [
+            read(0),
+            read(2),
+            read(1),
+            read(5),
+            write(5, &[0]),
+            read(80),
+            read(4),
+        ];
+        assert_eq!(scalar_read_end(&accesses[..6]), 3);
+        assert_eq!(scalar_read_end(&accesses), 5);
+        assert_eq!(scalar_read_end(&[]), 0);
+    }
 
     fn read(offset: usize) -> Access {
         Access::Read { offset, size: 1 }

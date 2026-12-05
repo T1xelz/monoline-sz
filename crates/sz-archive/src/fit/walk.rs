@@ -59,6 +59,16 @@ pub struct Walk {
     /// Offset of the first byte after the pool.
     pub end: usize,
     pub class: ClassHeader,
+    pub(super) scalar_read_end: Option<usize>,
+}
+
+impl Walk {
+    /// Attach the exclusive end of the scalar reads seen in the parser trace.
+    #[must_use]
+    pub fn with_scalar_read_end(mut self, end: usize) -> Self {
+        self.scalar_read_end = Some(end);
+        self
+    }
 }
 
 /// Words after the pool, paired with the same class's standard header.
@@ -246,6 +256,7 @@ pub fn walk(scalars: &[u8], class: &[u8]) -> Result<Walk> {
         entries,
         end: cursor,
         class,
+        scalar_read_end: None,
     })
 }
 

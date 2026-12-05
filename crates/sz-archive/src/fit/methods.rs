@@ -6,8 +6,10 @@ use super::events::Change;
 use super::method_matching::Table;
 use super::method_reference;
 use super::pool::{Fitted, Mask, fit_one};
+use super::solve;
 use crate::record::Pool;
 use crate::record::pool::UTF8;
+use crate::{Error, Result};
 
 #[derive(Clone, Debug)]
 pub(super) struct Evidence {
@@ -43,6 +45,61 @@ pub struct FittedMethods {
     pub sequential_methods: usize,
     pub count_mismatches: Vec<CountMismatch>,
     pub flag_pairs: BTreeSet<(u64, u64)>,
+    pub flag_observations: usize,
+    pub unread_counts: Vec<UnreadCount>,
+}
+
+impl FittedMethods {
+    /// Fit a candidate using only earlier observations and check it on these records.
+    ///
+    /// # Errors
+    /// The training observations have no exact candidate, or the current trace
+    /// did not yield any method flags to check independently.
+    pub fn verify_flags(&mut self, training: &BTreeSet<(u16, u16)>) -> Result<()> {
+        if training.is_empty() || self.flag_pairs.is_empty() {
+            return Err(Error::Record(
+                "method flag verification needs training and holdout observations".into(),
+            ));
+        }
+        let pairs: Vec<_> = training
+            .iter()
+            .map(|&(raw, value)| (u64::from(raw), u64::from(value)))
+            .collect();
+        let chain = solve(&pairs, 16).ok_or_else(|| {
+            Error::Record("no method flag formula fits every training observation".into())
+        })?;
+        let missed = self
+            .flag_pairs
+            .iter()
+            .filter(|&&(raw, expected)| chain.apply(raw) != expected)
+            .count();
+        self.flags = Fitted {
+            chain: Some(chain),
+            pairs: self.flag_pairs.len(),
+            missed,
+            largest: self
+                .flag_pairs
+                .iter()
+                .map(|&(_, value)| value)
+                .max()
+                .unwrap_or_default(),
+        };
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct UnreadCount {
+    pub class: Option<String>,
+    pub offset: usize,
+    pub read_end: usize,
+}
+
+pub(super) struct Trace<'a> {
+    pub evidence: &'a Evidence,
+    pub base: usize,
+    pub read_end: Option<usize>,
+    pub changes: &'a [Change],
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -54,6 +111,16 @@ pub struct CountMismatch {
 }
 
 impl Evidence {
+    pub fn unread_count(&self, base: usize, read_end: Option<usize>) -> Option<UnreadCount> {
+        let read_end = read_end?;
+        // The second scalar byte reads two extra bytes from the stream.
+        (read_end < base + 4).then(|| UnreadCount {
+            class: self.owner.clone(),
+            offset: base,
+            read_end,
+        })
+    }
+
     pub fn has_methods(&self) -> bool {
         self.count.1 != 0
     }
@@ -189,17 +256,25 @@ pub(super) fn fit(evidence: &[&Evidence]) -> FittedMethods {
         sequential_methods: 0,
         count_mismatches,
         flag_pairs: BTreeSet::new(),
+        flag_observations: 0,
+        unread_counts: Vec::new(),
     }
 }
 
-pub(super) fn refine(fitted: &mut FittedMethods, traces: &[(&Evidence, usize, &[Change])]) {
+pub(super) fn refine(fitted: &mut FittedMethods, traces: &[Trace<'_>]) {
     let widen = |(raw, plain)| (u64::from(raw), u64::from(plain));
     let mut flags = Vec::new();
     let mut lengths = Vec::new();
     let mut locals = Vec::new();
     let mut code_sizes = Vec::new();
     let mut additional = Vec::new();
-    for &(evidence, base, changes) in traces {
+    for &Trace {
+        evidence,
+        base,
+        read_end,
+        changes,
+    } in traces
+    {
         flags.extend(evidence.single.map(|words| widen(words[2])));
         if let Some(attribute) = &evidence.attribute {
             lengths.extend(
@@ -212,8 +287,8 @@ pub(super) fn refine(fitted: &mut FittedMethods, traces: &[(&Evidence, usize, &[
         let Some(table) = &evidence.multiple else {
             continue;
         };
-        let Some(matched) = table.match_all(base, changes, fitted) else {
-            additional.push((table, base, changes));
+        let Some(matched) = table.match_all(base, read_end, changes, fitted) else {
+            additional.push((table, base, read_end, changes));
             continue;
         };
         fitted.multi_classes += 1;
@@ -257,15 +332,17 @@ pub(super) fn refine(fitted: &mut FittedMethods, traces: &[(&Evidence, usize, &[
         fitted.code_max_locals = fit_one(&locals, 16);
         fitted.code_size = fit_one(&code_sizes, 32);
     }
-    for (table, base, changes) in additional {
-        if let Some(matched) = table.match_sequential(base, changes, fitted) {
+    for (table, base, read_end, changes) in additional {
+        if let Some(matched) = table.match_sequential(base, read_end, changes, fitted) {
             fitted.sequential_classes += 1;
             fitted.sequential_methods += matched.len();
             flags.extend(matched.into_iter().map(|method| widen(method.flags)));
         }
     }
-    fitted.flags = fit_one(&flags, 16);
+    fitted.flag_observations = flags.len();
     fitted.flag_pairs = flags.into_iter().collect();
+    let distinct: Vec<_> = fitted.flag_pairs.iter().copied().collect();
+    fitted.flags = fit_one(&distinct, 16);
 }
 
 fn word(bytes: &[u8], offset: usize) -> Option<u16> {
@@ -278,6 +355,16 @@ fn word(bytes: &[u8], offset: usize) -> Option<u16> {
 mod tests {
     use super::{Evidence, Pool, attribute, fit};
     use crate::record::pool::Entry;
+
+    #[test]
+    fn holdout_flags_are_checked_without_refitting() {
+        let mut fitted = fit(&[]);
+        let training = [(0, 0), (1, 1)].into();
+        fitted.flag_pairs = [(2, 2), (3, 5)].into();
+        fitted.verify_flags(&training).unwrap();
+        assert_eq!(fitted.flags.missed, 1);
+        assert_eq!(fitted.flags.chain.unwrap().apply(3), 3);
+    }
 
     #[test]
     fn code_contributes_locals_but_not_transformed_length() {
@@ -303,6 +390,9 @@ mod tests {
         let raw = [0x12, 0x35, 0xab, 0xcd, 0x03, 0x45, 0xbb, 0xbb, 0x56, 0x78];
         let mut plain = [0, 1, 0x10, 0x21, 0, 1, 0, 2, 0, 3];
         let single = Evidence::from_slices(&raw, &plain, &pool).unwrap();
+        let unread = single.unread_count(0x63e, Some(0x61e)).unwrap();
+        assert_eq!((unread.offset, unread.read_end), (0x63e, 0x61e));
+        assert!(single.unread_count(0x63e, Some(0x642)).is_none());
         assert!(Evidence::from_slices(&raw[..9], &plain, &pool).is_none());
         plain[7] = 3;
         assert!(Evidence::from_slices(&raw, &plain, &pool).is_none());

@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use sz_archive::fit::Access;
-use sz_archive::fit::events::{changes, parsed};
+use sz_archive::fit::events::{changes, parsed, scalar_read_end};
 use sz_archive::fit::walk::walk;
 use sz_archive::{Cipher, Container, Tables};
 use sz_jvm::{INSTRUCTIONS_PER_BYTE, Parser, ParserTrace};
@@ -132,6 +132,11 @@ fn run_trace(arguments: &Trace) -> Result<()> {
         trace.accesses.len(),
         trace.finish.returned,
         started.elapsed().as_secs_f64()
+    );
+    println!(
+        "scalar reads through {:#x} (exclusive), return value {:#x}",
+        scalar_read_end(&trace.accesses),
+        trace.finish.rax
     );
 
     let last = trace.final_stream(&record.stream);

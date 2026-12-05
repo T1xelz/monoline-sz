@@ -310,6 +310,7 @@ fn extend_fields(
 ) -> FittedMethods {
     let mut method_evidence = Vec::new();
     let mut method_traces = Vec::new();
+    let mut unread_counts = Vec::new();
     let mut method_masks = Vec::new();
     let (Some(count), Some(attributes), Some(descriptor), Some(name)) = (
         &fitted.count.chain,
@@ -337,11 +338,20 @@ fn extend_fields(
         };
         if let Some(evidence) = &section.methods {
             let base = fields.start + section.byte_len();
-            method_evidence.push(evidence);
-            if evidence.has_methods() {
-                method_traces.push((evidence, base, changes.as_slice()));
-                // Count (2 bytes), then the first method header (8 bytes).
-                method_masks.extend(method_mask(changes, base + 10));
+            if let Some(unread) = evidence.unread_count(base, walk.scalar_read_end) {
+                unread_counts.push(unread);
+            } else {
+                method_evidence.push(evidence);
+                if evidence.has_methods() {
+                    method_traces.push(methods::Trace {
+                        evidence,
+                        base,
+                        read_end: walk.scalar_read_end,
+                        changes,
+                    });
+                    // Count (2 bytes), then the first method header (8 bytes).
+                    method_masks.extend(method_mask(changes, base + 10));
+                }
             }
         }
         if matched.len() < 2 {
@@ -364,6 +374,7 @@ fn extend_fields(
         fitted.attribute_length = fit_one(&lengths, 32);
     }
     let mut methods = methods::fit(&method_evidence);
+    methods.unread_counts = unread_counts;
     if method_masks.len() >= 2 && method_masks.windows(2).all(|pair| pair[0] == pair[1]) {
         methods.xor = method_masks.into_iter().next();
     }

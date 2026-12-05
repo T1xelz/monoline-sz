@@ -24,6 +24,8 @@ pub type Report = Vec<(String, bool, String)>;
 #[allow(clippy::too_many_lines)] // one report, place by place
 pub fn compare(fitted: &FittedPool, format: &Format, tables: &Tables) -> Report {
     let mut report = Report::new();
+    let methods = fitted.methods.as_ref();
+    compare_method_formulas(&mut report, fitted, format);
     let saved = &format.pool;
 
     let mut formula = |place: &str, fitted: Option<&Fitted>, saved: Option<&Formula>, width| {
@@ -66,47 +68,6 @@ pub fn compare(fitted: &FittedPool, format: &Format, tables: &Tables) -> Report 
         16,
     );
     let fields = fitted.fields.as_ref();
-    let methods = fitted.methods.as_ref();
-    for (place, candidate, saved) in [
-        (
-            "methods.count",
-            methods.map(|fit| &fit.count),
-            &format.methods.count,
-        ),
-        (
-            "methods.attributes",
-            methods.map(|fit| &fit.attributes),
-            &format.methods.attributes,
-        ),
-        (
-            "methods.descriptor",
-            methods.map(|fit| &fit.descriptor),
-            &format.methods.descriptor,
-        ),
-        (
-            "methods.flags",
-            methods.map(|fit| &fit.flags),
-            &format.methods.flags,
-        ),
-        (
-            "methods.name",
-            methods.map(|fit| &fit.name),
-            &format.methods.name,
-        ),
-        (
-            "methods.attribute_name",
-            methods.map(|fit| &fit.attribute_name),
-            &format.methods.attribute_name,
-        ),
-    ] {
-        formula(place, candidate, Some(saved), 16);
-    }
-    formula(
-        "methods.attribute_length",
-        methods.map(|fit| &fit.attribute_length),
-        Some(&format.methods.attribute_length),
-        32,
-    );
     formula(
         "code.max_locals",
         methods.map(|fit| &fit.code_max_locals),
@@ -191,6 +152,7 @@ pub fn compare(fitted: &FittedPool, format: &Format, tables: &Tables) -> Report 
         16,
         &|_| true,
         u64::from(FIELD_FLAGS),
+        false,
     ));
     let known = format.fields.swap;
     let found = fields.and_then(|fields| fields.swap.as_ref());
@@ -400,6 +362,65 @@ fn union<K: Ord + Copy>(fitted: impl Iterator<Item = K>, saved: impl Iterator<It
 }
 
 /// `possible`: whether a value can occur at all.
+fn compare_method_formulas(report: &mut Report, fitted: &FittedPool, format: &Format) {
+    let methods = fitted.methods.as_ref();
+    let saved = &format.methods;
+    for (place, candidate, formula, width) in [
+        (
+            "methods.count",
+            methods.map(|fit| &fit.count),
+            &saved.count,
+            16,
+        ),
+        (
+            "methods.attributes",
+            methods.map(|fit| &fit.attributes),
+            &saved.attributes,
+            16,
+        ),
+        (
+            "methods.descriptor",
+            methods.map(|fit| &fit.descriptor),
+            &saved.descriptor,
+            16,
+        ),
+        (
+            "methods.flags",
+            methods.map(|fit| &fit.flags),
+            &saved.flags,
+            16,
+        ),
+        (
+            "methods.name",
+            methods.map(|fit| &fit.name),
+            &saved.name,
+            16,
+        ),
+        (
+            "methods.attribute_name",
+            methods.map(|fit| &fit.attribute_name),
+            &saved.attribute_name,
+            16,
+        ),
+        (
+            "methods.attribute_length",
+            methods.map(|fit| &fit.attribute_length),
+            &saved.attribute_length,
+            32,
+        ),
+    ] {
+        report.push(formula_line_masked(
+            place,
+            candidate,
+            Some(formula),
+            width,
+            &|_| true,
+            u64::MAX,
+            true,
+        ));
+    }
+}
+
 fn formula_line(
     place: &str,
     fitted: Option<&Fitted>,
@@ -407,7 +428,7 @@ fn formula_line(
     width: u32,
     possible: &dyn Fn(u64) -> bool,
 ) -> (String, bool, String) {
-    formula_line_masked(place, fitted, saved, width, possible, u64::MAX)
+    formula_line_masked(place, fitted, saved, width, possible, u64::MAX, false)
 }
 
 fn formula_line_masked(
@@ -417,6 +438,7 @@ fn formula_line_masked(
     width: u32,
     possible: &dyn Fn(u64) -> bool,
     output_mask: u64,
+    exact: bool,
 ) -> (String, bool, String) {
     let Some(fitted) = fitted else {
         return (place.to_owned(), false, "not seen".into());
@@ -448,7 +470,20 @@ fn formula_line_masked(
     } else if all > 0 {
         let _ = write!(note, ", differs only beyond: on {all} words");
     }
-    (place.to_owned(), within == 0 && fitted.missed == 0, note)
+    let equivalent = if exact && width == 16 {
+        let _ = write!(note, "; {all} differences across all 65536 words");
+        all == 0
+    } else if exact {
+        let same_operations =
+            Formula::parse(&chain.to_string()).is_ok_and(|candidate| candidate == *saved);
+        if !same_operations {
+            let _ = write!(note, "; full 32-bit equivalence unproven");
+        }
+        same_operations
+    } else {
+        within == 0
+    };
+    (place.to_owned(), equivalent && fitted.missed == 0, note)
 }
 
 /// Words on which the chain and the saved formula give different values:
@@ -588,10 +623,35 @@ mod tests {
                 16,
                 &|_| true,
                 0x50df,
+                false,
             )
             .1
         };
         assert!(compare("xor 0x100"));
         assert!(!compare("xor 0x1"));
+    }
+
+    #[test]
+    fn exact_method_comparison_rejects_agreement_only_on_observed_values() {
+        let fitted = Fitted {
+            chain: solve(&[(0, 0), (1, 1)], 16),
+            pairs: 1,
+            missed: 0,
+            largest: 0,
+        };
+        let saved = Formula::parse("rotl 1").unwrap();
+        assert!(formula_line("flags", Some(&fitted), Some(&saved), 16, &|_| true).1);
+        assert!(
+            !formula_line_masked(
+                "flags",
+                Some(&fitted),
+                Some(&saved),
+                16,
+                &|_| true,
+                u64::MAX,
+                true
+            )
+            .1
+        );
     }
 }
