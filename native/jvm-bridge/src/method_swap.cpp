@@ -174,6 +174,53 @@ static std::size_t sz_jvm_replace_in_itable(std::uintptr_t klass, std::uintptr_t
     return replaced;
 }
 
+// Two pool words agree, or differ only in u16 indexes of the low half where the game's index
+// is one of entries 1 to 5: the E629 encoder moves those (class and superclass) to the end of
+// the carrier's pool, so a reference to the game class itself gets another index there.
+static bool sz_jvm_same_entry(std::uintptr_t game, std::uintptr_t carrier) {
+    if ((game >> 32) != (carrier >> 32)) {
+        return false;
+    }
+    for (int shift = 0; shift < 32; shift += 16) {
+        const auto ours = (game >> shift) & 0xffffU;
+
+        if (ours != ((carrier >> shift) & 0xffffU) && (ours == 0 || ours > 5)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// First pool index from 6 where `carrier` does not repeat `game`, or 0. The JIT reads the fields
+// of a method in its holder's pool (ciField), so the carrier must keep the game's indexes.
+// Utf8 entries must share their Symbol; an entry the VM has resolved in one pool only (another
+// tag) is skipped.
+static std::uint32_t sz_jvm_pool_mismatch(std::uintptr_t game, std::uintptr_t carrier) {
+    const auto& layout_info = sz_jvm_active_layout();
+    const auto game_tags = sz_jvm_load<std::uintptr_t>(game + layout_info.cp_tags);
+    const auto carrier_tags = sz_jvm_load<std::uintptr_t>(carrier + layout_info.cp_tags);
+    const auto length = sz_jvm_load<std::uint32_t>(game_tags);
+
+    if (sz_jvm_load<std::uint32_t>(carrier_tags) < length) {
+        return length;
+    }
+    for (std::uint32_t index = 6; index < length; ++index) {
+        const auto tag = sz_jvm_load<std::uint8_t>(game_tags + 4 + index);
+        const auto other = sz_jvm_load<std::uint8_t>(carrier_tags + 4 + index);
+        const auto offset = layout_info.cp_symbols + index * sizeof(std::uintptr_t);
+        const auto ours = sz_jvm_load<std::uintptr_t>(game + offset);
+        const auto theirs = sz_jvm_load<std::uintptr_t>(carrier + offset);
+
+        if (tag == layout_info.cp_utf8_tag ? other != tag || ours != theirs
+                                           : tag == other && !sz_jvm_same_entry(ours, theirs)) {
+            return index;
+        }
+    }
+
+    return 0;
+}
+
 std::uintptr_t sz_jvm_Runtime::method_name_symbol(std::uintptr_t method) const {
     const auto& layout_info = sz_jvm_active_layout();
     const auto const_method = sz_jvm_load<std::uintptr_t>(method + layout_info.method_const_method);
@@ -209,7 +256,13 @@ sz_jvm_MethodReplacement sz_jvm_Runtime::replace_method(const sz_jvm_Method& old
     const auto new_const = sz_jvm_load<std::uintptr_t>(to + layout_info.method_const_method);
     const auto new_pool =
             sz_jvm_load<std::uintptr_t>(new_const + layout_info.const_method_constants);
+    const auto game_pool =
+            sz_jvm_load<std::uintptr_t>(old_const + layout_info.const_method_constants);
 
+    if (const auto index = sz_jvm_pool_mismatch(game_pool, new_pool)) {
+        throw std::runtime_error("the carrier pool of " + label + " differs from the game's at "
+                                 + std::to_string(index));
+    }
     // Nothing reaches the replacement yet: make it a method of the holder first.
     sz_jvm_store_word(new_pool + layout_info.cp_holder, holder);
     *reinterpret_cast<std::uint16_t*>(new_const + sz_jvm_const_method_idnum) =
