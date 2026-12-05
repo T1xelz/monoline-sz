@@ -3,10 +3,13 @@
 //! (docs/data-discovery.md, 7b).
 
 mod chain;
+mod code_size;
 mod compare;
 pub mod events;
 mod fields;
 mod hierarchy;
+mod method_matching;
+mod method_reference;
 mod methods;
 pub mod pool;
 pub mod walk;

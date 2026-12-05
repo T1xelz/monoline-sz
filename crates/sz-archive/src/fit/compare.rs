@@ -113,6 +113,12 @@ pub fn compare(fitted: &FittedPool, format: &Format, tables: &Tables) -> Report 
         Some(&format.code.max_locals),
         16,
     );
+    formula(
+        "code.size",
+        methods.map(|fit| &fit.code_size),
+        Some(&format.code.size),
+        32,
+    );
     for (place, candidate, saved, width) in [
         (
             "fields.count",

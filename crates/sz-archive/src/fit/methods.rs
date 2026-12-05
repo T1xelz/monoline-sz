@@ -1,5 +1,8 @@
 //! Fit method counts and method headers when only one pairing is possible.
 
+use super::events::Change;
+use super::method_matching::Table;
+use super::method_reference;
 use super::pool::{Fitted, Mask, fit_one};
 use crate::record::Pool;
 use crate::record::pool::UTF8;
@@ -9,6 +12,7 @@ pub(super) struct Evidence {
     count: (u16, u16),
     single: Option<[(u16, u16); 4]>,
     attribute: Option<Attribute>,
+    multiple: Option<Table>,
 }
 
 #[derive(Clone, Debug)]
@@ -28,7 +32,10 @@ pub struct FittedMethods {
     pub attribute_name: Fitted,
     pub attribute_length: Fitted,
     pub code_max_locals: Fitted,
+    pub code_size: Fitted,
     pub xor: Option<Mask>,
+    pub multi_classes: usize,
+    pub multi_methods: usize,
 }
 
 impl Evidence {
@@ -61,6 +68,11 @@ impl Evidence {
             count,
             single,
             attribute,
+            multiple: if count.1 > 1 {
+                method_reference::read(plain, pool).map(|reference| Table::new(raw, reference))
+            } else {
+                None
+            },
         })
     }
 }
@@ -72,19 +84,10 @@ fn attribute(raw: &[u8], plain: &[u8], pool: &Pool) -> Option<Attribute> {
     let payload = plain.get(6..end)?;
     let name_pair = (word(raw, 0)?, name);
     if pool.utf8(name).ok()? == b"Code" {
-        let size = u32::from_be_bytes(payload.get(4..8)?.try_into().ok()?);
-        let stack = u16::from_le_bytes(raw.get(12..14)?.try_into().ok()?);
-        if size == 0
-            || size.checked_add(12)? > length
-            || stack & 63 != 0
-            || stack >> 6 > word(payload, 0)?
-        {
-            return None;
-        }
         return Some(Attribute {
             name: name_pair,
             length: None,
-            max_locals: Some((word(raw, 10)?, word(payload, 2)?)),
+            max_locals: Some(code_locals(raw.get(6..)?, payload)?),
         });
     }
     if length == 0 || raw.get(6..end)? != payload {
@@ -95,6 +98,19 @@ fn attribute(raw: &[u8], plain: &[u8], pool: &Pool) -> Option<Attribute> {
         length: Some((u32::from_be_bytes(raw.get(2..6)?.try_into().ok()?), length)),
         max_locals: None,
     })
+}
+
+fn code_locals(raw: &[u8], plain: &[u8]) -> Option<(u16, u16)> {
+    let size = u32::from_be_bytes(plain.get(4..8)?.try_into().ok()?);
+    let stack = u16::from_le_bytes(raw.get(6..8)?.try_into().ok()?);
+    if size == 0
+        || usize::try_from(size).ok()?.checked_add(12)? > plain.len()
+        || stack & 63 != 0
+        || stack >> 6 > word(plain, 0)?
+    {
+        return None;
+    }
+    Some((word(raw, 4)?, word(plain, 2)?))
 }
 
 pub(super) fn fit(evidence: &[&Evidence]) -> FittedMethods {
@@ -131,7 +147,77 @@ pub(super) fn fit(evidence: &[&Evidence]) -> FittedMethods {
         attribute_name: fit_one(&attribute_names, 16),
         attribute_length: fit_one(&attribute_lengths, 32),
         code_max_locals: fit_one(&locals, 16),
+        code_size: fit_one(&[], 32),
         xor: None,
+        multi_classes: 0,
+        multi_methods: 0,
+    }
+}
+
+pub(super) fn refine(fitted: &mut FittedMethods, traces: &[(&Evidence, usize, &[Change])]) {
+    let widen = |(raw, plain)| (u64::from(raw), u64::from(plain));
+    let mut flags = Vec::new();
+    let mut lengths = Vec::new();
+    let mut locals = Vec::new();
+    let mut code_sizes = Vec::new();
+    for &(evidence, base, changes) in traces {
+        flags.extend(evidence.single.map(|words| widen(words[2])));
+        if let Some(attribute) = &evidence.attribute {
+            lengths.extend(
+                attribute
+                    .length
+                    .map(|(raw, plain)| (u64::from(raw), u64::from(plain))),
+            );
+            locals.extend(attribute.max_locals.map(widen));
+        }
+        let Some(matched) = evidence
+            .multiple
+            .as_ref()
+            .and_then(|table| table.match_all(base, changes, fitted))
+        else {
+            continue;
+        };
+        fitted.multi_classes += 1;
+        fitted.multi_methods += matched.len();
+        for method in matched {
+            flags.push(widen(method.flags));
+            let Some((raw, attribute, bounded)) = method.single_attribute else {
+                continue;
+            };
+            let Some(payload) = raw.get(6..) else {
+                continue;
+            };
+            let length = if attribute.is_code {
+                let Some(pair) = code_locals(payload, &attribute.payload) else {
+                    continue;
+                };
+                locals.push(widen(pair));
+                if bounded
+                    && let Some(size) = super::code_size::observe(payload, &attribute.payload)
+                {
+                    code_sizes.push((u64::from(size.0), u64::from(size.1)));
+                }
+                (bounded && payload.len() >= 12).then_some(payload.len())
+            } else {
+                let length = attribute.payload.len();
+                ((bounded || length > 0)
+                    && payload.get(..length) == Some(attribute.payload.as_slice())
+                    && (!bounded || payload.len() == length))
+                    .then_some(length)
+            };
+            if let Some(length) = length {
+                let Ok(word) = <[u8; 4]>::try_from(&raw[2..6]) else {
+                    continue;
+                };
+                lengths.push((u64::from(u32::from_be_bytes(word)), length as u64));
+            }
+        }
+    }
+    if fitted.multi_classes > 0 {
+        fitted.flags = fit_one(&flags, 16);
+        fitted.attribute_length = fit_one(&lengths, 32);
+        fitted.code_max_locals = fit_one(&locals, 16);
+        fitted.code_size = fit_one(&code_sizes, 32);
     }
 }
 
