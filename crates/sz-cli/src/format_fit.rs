@@ -18,7 +18,7 @@ use rayon::prelude::*;
 use serde_json::{Value, json};
 use sz_archive::fit::events::{Change, changes, parsed};
 use sz_archive::fit::walk::{Walk, rare_tags, walk};
-use sz_archive::fit::{Report, compare, pool};
+use sz_archive::fit::{Report, compare, method_flag_values, pool};
 use sz_archive::{Cipher, Container, Format, Tables};
 use sz_jvm::{INSTRUCTIONS_PER_BYTE, Parser};
 
@@ -46,6 +46,14 @@ pub struct Fit {
     /// Save a JSON report with candidates and evidence counts. Creates a new file.
     #[arg(long)]
     report: Option<PathBuf>,
+
+    /// Omit every class selected in this previous JSON fit report.
+    #[arg(long)]
+    exclude_sample: Option<PathBuf>,
+
+    /// Include rare method flag combinations in the stratified sample.
+    #[arg(long)]
+    method_flags: bool,
 
     /// Fail unless the requested number of records all trace and walk.
     #[arg(long)]
@@ -111,15 +119,7 @@ pub fn run(arguments: &Fit) -> Result<()> {
             Err(error) => failed.push(error),
         }
     }
-    println!(
-        "{} records walked, {} failed ({:.0} s)",
-        records.len(),
-        failed.len(),
-        started.elapsed().as_secs_f64()
-    );
-    for error in failed.iter().take(5) {
-        println!("  {error}");
-    }
+    print_progress(records.len(), &failed, started);
     if records.is_empty() {
         bail!("no record could be traced and walked");
     }
@@ -141,6 +141,8 @@ pub fn run(arguments: &Fit) -> Result<()> {
                 "classes_jar": client.game.join("classes.jar"),
                 "record_limit": arguments.records,
                 "largest_record": arguments.largest,
+                "excluded_sample": arguments.exclude_sample,
+                "sample_method_flags": arguments.method_flags,
                 "chosen_classes": chosen.iter().map(|(name, _)| name).collect::<Vec<_>>(),
                 "retried_records": retried,
                 "recovered_records": retried - failed.len(),
@@ -160,6 +162,17 @@ pub fn run(arguments: &Fit) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn print_progress(records: usize, failed: &[String], started: Instant) {
+    println!(
+        "{records} records walked, {} failed ({:.0} s)",
+        failed.len(),
+        started.elapsed().as_secs_f64()
+    );
+    for error in failed.iter().take(5) {
+        println!("  {error}");
+    }
 }
 
 fn retry_failures<T, R>(
@@ -222,7 +235,18 @@ struct Candidate {
     size: usize,
     name: String,
     entry: String,
-    tags: BTreeSet<u8>,
+    features: BTreeSet<Feature>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Feature {
+    Pool(u8),
+    MethodFlags(u16),
+}
+
+#[derive(serde::Deserialize)]
+struct PreviousSample {
+    chosen_classes: HashSet<String>,
 }
 
 /// Records of classes.jar whose class is in the plain jar.
@@ -233,27 +257,49 @@ fn choose(
     arguments: &Fit,
 ) -> Result<Vec<(String, String)>> {
     let records: HashSet<String> = classes.record_names()?.into_iter().collect();
+    let excluded = match &arguments.exclude_sample {
+        Some(path) => {
+            let bytes = std::fs::read(path)
+                .with_context(|| format!("read sample report {}", path.display()))?;
+            serde_json::from_slice::<PreviousSample>(&bytes)
+                .with_context(|| format!("invalid sample report {}", path.display()))?
+                .chosen_classes
+        }
+        None => HashSet::new(),
+    };
     let mut candidates = Vec::new();
     let mut unsupported = 0;
     for file in plain.names()? {
         let Some(name) = file.strip_suffix(".class") else {
             continue;
         };
+        if excluded.contains(name) {
+            continue;
+        }
         let entry_name = cipher.entry_name(name);
         if !records.contains(&entry_name) {
             continue;
         }
         let size = classes.read(&entry_name)?.len();
         if size <= arguments.largest {
-            let Ok(tags) = rare_tags(&plain.read(&file)?) else {
+            let class = plain.read(&file)?;
+            let Ok(tags) = rare_tags(&class) else {
                 unsupported += 1;
                 continue;
             };
+            let mut features: BTreeSet<_> = tags.into_iter().map(Feature::Pool).collect();
+            if arguments.method_flags {
+                features.extend(
+                    method_flag_values(&class)
+                        .into_iter()
+                        .map(Feature::MethodFlags),
+                );
+            }
             candidates.push(Candidate {
                 size,
                 name: name.to_owned(),
                 entry: entry_name,
-                tags,
+                features,
             });
         }
     }
@@ -282,9 +328,9 @@ fn choose(
 /// Fill the rest across the size range, including its upper end.
 fn sample(candidates: &[Candidate], limit: usize) -> BTreeSet<usize> {
     let limit = limit.min(candidates.len());
-    let mut by_tag: BTreeMap<u8, Vec<usize>> = BTreeMap::new();
+    let mut by_tag: BTreeMap<Feature, Vec<usize>> = BTreeMap::new();
     for (index, candidate) in candidates.iter().enumerate() {
-        for &tag in &candidate.tags {
+        for &tag in &candidate.features {
             by_tag.entry(tag).or_default().push(index);
         }
     }
@@ -361,7 +407,7 @@ fn trace(
 
 #[cfg(test)]
 mod tests {
-    use super::{Candidate, retry_failures, sample, write_report};
+    use super::{Candidate, Feature, retry_failures, sample, write_report};
     use serde_json::json;
 
     #[test]
@@ -371,9 +417,9 @@ mod tests {
                 size,
                 name: String::new(),
                 entry: String::new(),
-                tags: match size {
-                    7 => [4, 8].into(),
-                    9 => [8].into(),
+                features: match size {
+                    7 => [Feature::MethodFlags(4), Feature::Pool(8)].into(),
+                    9 => [Feature::Pool(8)].into(),
                     _ => [].into(),
                 },
             })

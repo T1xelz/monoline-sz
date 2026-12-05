@@ -1,5 +1,7 @@
 //! Fit method counts and method headers when only one pairing is possible.
 
+use std::collections::BTreeSet;
+
 use super::events::Change;
 use super::method_matching::Table;
 use super::method_reference;
@@ -9,6 +11,7 @@ use crate::record::pool::UTF8;
 
 #[derive(Clone, Debug)]
 pub(super) struct Evidence {
+    owner: Option<String>,
     count: (u16, u16),
     single: Option<[(u16, u16); 4]>,
     attribute: Option<Attribute>,
@@ -36,6 +39,18 @@ pub struct FittedMethods {
     pub xor: Option<Mask>,
     pub multi_classes: usize,
     pub multi_methods: usize,
+    pub sequential_classes: usize,
+    pub sequential_methods: usize,
+    pub count_mismatches: Vec<CountMismatch>,
+    pub flag_pairs: BTreeSet<(u64, u64)>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct CountMismatch {
+    pub class: Option<String>,
+    pub raw: u16,
+    pub expected: u16,
+    pub decoded: u64,
 }
 
 impl Evidence {
@@ -65,6 +80,11 @@ impl Evidence {
             None
         };
         Some(Self {
+            owner: pool
+                .class(2)
+                .and_then(|index| pool.utf8(index))
+                .ok()
+                .map(|name| String::from_utf8_lossy(name).into_owned()),
             count,
             single,
             attribute,
@@ -138,8 +158,22 @@ pub(super) fn fit(evidence: &[&Evidence]) -> FittedMethods {
         }
     }
     let [attributes, descriptor, flags, name] = headers.map(|pairs| fit_one(&pairs, 16));
+    let count = fit_one(&counts, 16);
+    let count_mismatches = evidence
+        .iter()
+        .filter_map(|entry| {
+            let (raw, expected) = entry.count;
+            let decoded = count.chain.as_ref()?.apply(u64::from(raw));
+            (decoded != u64::from(expected)).then(|| CountMismatch {
+                class: entry.owner.clone(),
+                raw,
+                expected,
+                decoded,
+            })
+        })
+        .collect();
     FittedMethods {
-        count: fit_one(&counts, 16),
+        count,
         attributes,
         descriptor,
         flags,
@@ -151,6 +185,10 @@ pub(super) fn fit(evidence: &[&Evidence]) -> FittedMethods {
         xor: None,
         multi_classes: 0,
         multi_methods: 0,
+        sequential_classes: 0,
+        sequential_methods: 0,
+        count_mismatches,
+        flag_pairs: BTreeSet::new(),
     }
 }
 
@@ -160,6 +198,7 @@ pub(super) fn refine(fitted: &mut FittedMethods, traces: &[(&Evidence, usize, &[
     let mut lengths = Vec::new();
     let mut locals = Vec::new();
     let mut code_sizes = Vec::new();
+    let mut additional = Vec::new();
     for &(evidence, base, changes) in traces {
         flags.extend(evidence.single.map(|words| widen(words[2])));
         if let Some(attribute) = &evidence.attribute {
@@ -170,11 +209,11 @@ pub(super) fn refine(fitted: &mut FittedMethods, traces: &[(&Evidence, usize, &[
             );
             locals.extend(attribute.max_locals.map(widen));
         }
-        let Some(matched) = evidence
-            .multiple
-            .as_ref()
-            .and_then(|table| table.match_all(base, changes, fitted))
-        else {
+        let Some(table) = &evidence.multiple else {
+            continue;
+        };
+        let Some(matched) = table.match_all(base, changes, fitted) else {
+            additional.push((table, base, changes));
             continue;
         };
         fitted.multi_classes += 1;
@@ -214,11 +253,19 @@ pub(super) fn refine(fitted: &mut FittedMethods, traces: &[(&Evidence, usize, &[
         }
     }
     if fitted.multi_classes > 0 {
-        fitted.flags = fit_one(&flags, 16);
         fitted.attribute_length = fit_one(&lengths, 32);
         fitted.code_max_locals = fit_one(&locals, 16);
         fitted.code_size = fit_one(&code_sizes, 32);
     }
+    for (table, base, changes) in additional {
+        if let Some(matched) = table.match_sequential(base, changes, fitted) {
+            fitted.sequential_classes += 1;
+            fitted.sequential_methods += matched.len();
+            flags.extend(matched.into_iter().map(|method| widen(method.flags)));
+        }
+    }
+    fitted.flags = fit_one(&flags, 16);
+    fitted.flag_pairs = flags.into_iter().collect();
 }
 
 fn word(bytes: &[u8], offset: usize) -> Option<u16> {

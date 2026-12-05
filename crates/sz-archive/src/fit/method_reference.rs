@@ -8,7 +8,16 @@ use crate::record::Pool;
 pub(super) struct Method {
     pub flags: u16,
     pub attributes: u16,
-    pub single: Option<Attribute>,
+    pub attribute_entries: Vec<Attribute>,
+}
+
+impl Method {
+    pub fn single(&self) -> Option<&Attribute> {
+        match self.attribute_entries.as_slice() {
+            [attribute] => Some(attribute),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -32,7 +41,7 @@ pub(super) fn read(plain: &[u8], pool: &Pool) -> Option<BTreeMap<(u16, u16), Met
         }
         let attributes = word(&mut cursor)?;
         let mut names = BTreeSet::new();
-        let mut single = None;
+        let mut attribute_entries = Vec::new();
         for _ in 0..attributes {
             let name = word(&mut cursor)?;
             let text = pool.utf8(name).ok()?;
@@ -42,20 +51,18 @@ pub(super) fn read(plain: &[u8], pool: &Pool) -> Option<BTreeMap<(u16, u16), Met
             let length =
                 usize::try_from(u32::from_be_bytes(take(&mut cursor, 4)?.try_into().ok()?)).ok()?;
             let payload = take(&mut cursor, length)?;
-            if attributes == 1 {
-                single = Some(Attribute {
-                    name,
-                    is_code: text == b"Code",
-                    payload: payload.to_vec(),
-                });
-            }
+            attribute_entries.push(Attribute {
+                name,
+                is_code: text == b"Code",
+                payload: payload.to_vec(),
+            });
         }
         methods.insert(
             (name, descriptor),
             Method {
                 flags,
                 attributes,
-                single,
+                attribute_entries,
             },
         );
     }
@@ -86,6 +93,7 @@ mod tests {
             Entry::Utf8(b"(I)V".to_vec()),
             Entry::Utf8(b"Code".to_vec()),
             Entry::Utf8(b"Code".to_vec()),
+            Entry::Utf8(b"Exceptions".to_vec()),
         ]);
         let bytes = |words: &[u16]| {
             words
@@ -97,10 +105,18 @@ mod tests {
         let methods = read(&plain, &pool).unwrap();
         assert_eq!(methods[&(1, 3)].flags, 1);
         assert_eq!(methods[&(1, 3)].attributes, 0);
-        let attribute = methods[&(1, 2)].single.as_ref().unwrap();
+        let attribute = methods[&(1, 2)].single().unwrap();
         assert_eq!(attribute.name, 4);
         assert!(attribute.is_code);
         assert_eq!(attribute.payload, [0xab, 0xcd]);
+
+        let with_two = bytes(&[1, 1, 1, 2, 2, 4, 0, 2, 0xabcd, 6, 0, 2, 0]);
+        let methods = read(&with_two, &pool).unwrap();
+        let method = &methods[&(1, 2)];
+        assert!(method.single().is_none());
+        assert_eq!(method.attribute_entries[0].payload, [0xab, 0xcd]);
+        assert_eq!(method.attribute_entries[1].name, 6);
+        assert_eq!(method.attribute_entries[1].payload, [0, 0]);
 
         assert!(read(&plain[..plain.len() - 1], &pool).is_none());
         plain[7] = 2;
